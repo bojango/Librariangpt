@@ -4,6 +4,7 @@ import { currentTitlePresentation } from '../utils/text.js';
 import { uiCopyHtml } from '../ui/copy.js';
 import { upNextMetadata, upNextReason, upNextSource } from '../features/up-next-metadata.js';
 import { currentlyReadingBooks } from '../utils/currently-reading.js';
+import { rankRecommendations, recommendationAssessment, recommendationAssessmentMeta } from '../features/recommendation-presentation.js';
 
 export { currentlyReadingBooks } from '../utils/currently-reading.js';
 
@@ -22,8 +23,7 @@ export function homeRecommendations(items) {
     if (normalisedBookId) bookIds.add(normalisedBookId);
     picks.push(item);
   };
-  items.filter(item => item.frontend_featured).forEach(append);
-  items.filter(item => !item.frontend_featured).forEach(append);
+  rankRecommendations(items, { featuredFirst: true }).forEach(append);
   return picks.slice(0, 5);
 }
 
@@ -73,8 +73,13 @@ function upNext(state) {
 }
 
 function recommendationCard(item) {
-  const scoreBadge = item.match_score_10 != null ? `<div class="recommended-card-top"><span class="recommended-badge">${Number(item.match_score_10).toFixed(1)}</span></div>` : '';
-  return `<article class="recommended-card ${item.recommendation_strength === 'Wildcard' ? 'is-wildcard' : ''}" data-recommendation-id="${item.recommendation_id}" tabindex="0" role="button">${cover(item, 'recommended-cover')}<div class="recommended-copy">${scoreBadge}<h3>${esc(item.title)}</h3><p class="recommended-author">${esc(item.authors || 'Unknown author')}</p><p class="recommended-reason">${esc(item.why_recommended || 'Recommended from your current Taste Profile and reading feedback.')}</p></div></article>`;
+  const assessment = recommendationAssessment(item);
+  const fit = assessment.compatibility
+    ? `<span class="recommended-badge">${item.assessment_id ? 'Long-term fit ' : ''}${assessment.compatibility}${item.assessment_id ? '/10' : ''}</span>` : '';
+  const timely = assessment.relevance ? `<span class="recommended-badge recommendation-timely">Now ${assessment.relevance}/10</span>` : '';
+  const badges = fit || timely ? `<div class="recommended-card-top">${fit}${timely}</div>` : '';
+  const reason = assessment.whyNow || assessment.why;
+  return `<article class="recommended-card ${item.recommendation_strength === 'Wildcard' ? 'is-wildcard' : ''}" data-recommendation-id="${esc(item.recommendation_id)}" tabindex="0" role="button">${cover(item, 'recommended-cover')}<div class="recommended-copy">${badges}<h3>${esc(item.title)}</h3><p class="recommended-author">${esc(item.authors || 'Unknown author')}</p>${reason ? `<p class="recommended-reason">${esc(reason)}</p>` : ''}${recommendationAssessmentMeta(assessment)}</div></article>`;
 }
 
 function recommendations(state) {

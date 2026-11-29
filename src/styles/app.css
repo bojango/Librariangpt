@@ -1604,6 +1604,11 @@ html[data-theme="reading-room"] :is(.book-card, .upnext-card, .recommended-card)
 }
 .recommendation-editorial-author { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
 .recommendation-editorial-reason { margin: 0; color: #4b4640; font-size: 13px; line-height: 1.5; }
+.recommendation-timely { color: var(--accent-dark); background: var(--accent-subtle); }
+.recommended-card-top:has(.recommendation-timely) { justify-content: flex-start; flex-wrap: wrap; }
+.recommendation-why-now { margin-bottom: 5px; }
+.recommendation-why-now strong { color: var(--accent-dark); }
+.recommendation-assessment-meta { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.35; }
 
 html[data-theme="reading-room"] .profile-page-title { display: none; }
 html[data-theme="reading-room"] .profile-page { max-width: 760px; }

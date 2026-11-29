@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 const project = 'fbbpovieqfsjunmqtxvf';
 const api = `https://${project}.supabase.co`;
 
-async function plannerApp(page, { refreshFails = false, theme = 'reading-room', hash = '/#/home' } = {}) {
+async function plannerApp(page, { refreshFails = false, theme = 'reading-room', hash = '/#/home', recommendations = [] } = {}) {
   const user = { id: '10000000-0000-0000-0000-000000000001', aud: 'authenticated', role: 'authenticated', email: 'planner@example.test' };
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const token = `${encode({ alg: 'HS256' })}.${encode({ sub: user.id, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })}.fixture`;
@@ -33,6 +33,7 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
     match_score_10: i === 2 ? 8.7 : null,
     reason: i === 2 ? 'An excavation story follows your interest in archaeology.' :
       'After the current read, this subject follows your temporary interest in a shorter nonfiction book.' }));
+  let activeRecommendations = recommendations;
   const calls = [];
   const gates = { edit: null, queueRead: null };
   let failNextEdit = false;
@@ -54,6 +55,7 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
       await gate;
       return json(captured);
     }
+    if (path.endsWith('/v_ai_recommendations')) return json(activeRecommendations);
     if (path.endsWith('/v_library')) {
       const id = url.searchParams.get('id')?.slice(3);
       calls.push({ name: id ? 'book_read' : 'library_read' });
@@ -71,6 +73,10 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
       const args = route.request().postDataJSON();
       calls.push({ name, args });
       if (name === 'refresh_up_next' && refreshFails) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Planner temporarily unavailable' }) });
+      if (name === 'recommendation_add_to_wishlist') {
+        activeRecommendations = activeRecommendations.filter(item => item.recommendation_id !== args.p_recommendation_id);
+        return json('new-wishlist-entry');
+      }
       if (name === 'edit_up_next') {
         const { p_action: action, p_args: edit } = args;
         const gate = gates.edit;
@@ -339,4 +345,35 @@ test('Up Next metadata fits the mobile card and modal', async ({ page }) => {
   const modalBox = await modal.boundingBox();
   expect(modalBox.width).toBeLessThan(390);
   expect(modalBox.height).toBeLessThan(844);
+});
+
+test('dynamic recommendations show timing and long-term fit on Home and the Recommendations page', async ({ page }) => {
+  const { calls } = await plannerApp(page, { recommendations: [
+    { recommendation_id: 'sf-fit', id: 'sf-fit', title: 'Science fiction pick', display_rank: 1, frontend_featured: true,
+      assessment_id: 'sf-assessment', compatibility_score: 8.4, current_relevance_score: 3.2,
+      compatibility_reason: 'A durable science-fiction fit.' },
+    { recommendation_id: 'codex-fit', id: 'codex-fit', title: 'The Codex', display_rank: 2,
+      assessment_id: 'codex-assessment', compatibility_score: 8.4, current_relevance_score: 9.4,
+      compatibility_confidence: 'Medium', assessed_at: '2026-11-29T15:00:00Z',
+      compatibility_reason: 'An expedition mystery within your wider interests.',
+      current_relevance_reason: 'It follows your current appetite for archaeological adventure.' }
+  ] });
+  const homePick = page.locator('#ai-recommended-section .recommended-card').first();
+  await expect(homePick).toContainText('The Codex');
+  await expect(homePick).toContainText('Long-term fit 8.4/10');
+  await expect(homePick).toContainText('Now 9.4/10');
+  await expect(homePick).toContainText('Medium confidence');
+  await expect(homePick).toContainText('29 Nov 2026');
+  await page.locator('#ai-recommended-section [data-route="recommendations"]').click();
+  const first = page.locator('.recommendation-editorial-card').first();
+  await expect(first).toContainText('The Codex');
+  await expect(first).toContainText('Current relevance 9.4/10');
+  await expect(first).toContainText('It follows your current appetite');
+  await first.click();
+  await expect(page.getByRole('heading', { name: 'Why now · 9.4/10 relevance' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Why it fits' })).toBeVisible();
+  expect(calls.some(call => /claim|publish|recommendation_/.test(call.name))).toBe(false);
+  await page.getByRole('button', { name: 'Add to wish list' }).click();
+  await expect(page.getByRole('heading', { name: 'The Codex' })).toHaveCount(0);
+  expect(calls.find(call => call.name === 'recommendation_add_to_wishlist').args).toEqual({ p_recommendation_id: 'codex-fit' });
 });
