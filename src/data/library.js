@@ -197,6 +197,8 @@ export async function rpc(name, args) {
 }
 
 export async function loadUpNext() {
+  const contextual = await supabase.from('v_up_next_contextual').select('*').order('position');
+  if (!['42P01', 'PGRST205'].includes(contextual.error?.code)) return unwrap(contextual);
   return unwrap(await supabase.from('v_up_next').select('*').order('position'));
 }
 

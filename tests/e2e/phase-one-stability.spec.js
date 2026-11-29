@@ -39,13 +39,13 @@ test('library reads overlap a slow planner while queue reads remain ordered', as
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   try {
     await expect.poll(() => requested.includes('refresh_up_next') && requested.includes('v_library')).toBe(true);
-    expect(requested).not.toContain('v_up_next');
+    expect(requested).not.toContain('v_up_next_contextual');
   } finally {
     releasePlanner();
   }
   await expect(page.locator('#app')).toHaveAttribute('data-route-view', 'home');
-  expect(requested.filter(key => key === 'refresh_up_next' || key === 'v_library' || key === 'v_up_next').sort())
-    .toEqual(['refresh_up_next', 'v_library', 'v_up_next']);
+  expect(requested.filter(key => key === 'refresh_up_next' || key === 'v_library' || key === 'v_up_next_contextual').sort())
+    .toEqual(['refresh_up_next', 'v_library', 'v_up_next_contextual']);
 });
 
 test('a failed startup read offers retry and never presents the claim form', async ({ page }) => {

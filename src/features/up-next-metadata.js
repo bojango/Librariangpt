@@ -18,13 +18,40 @@ export function upNextOwnership(item) {
   return 'Not owned';
 }
 
+export function upNextSource(item) {
+  if (item.locked) return 'Your pinned choice';
+  if (item.decision_origin === 'intent') return 'Your reading intention';
+  if (item.decision_origin === 'librarian') return 'Librarian suggestion';
+  if (item.decision_origin === 'fallback') return 'Automatic fallback';
+  return item.source === 'Manual' ? 'Your pick' : 'Earlier queue choice';
+}
+
+export function upNextReason(item) {
+  if (item.locked && item.reason !== 'Added manually from Library.') return 'You pinned this book in Up Next.';
+  return item.reason || 'Queued for a later read.';
+}
+
+export function upNextReconsidered(item) {
+  if (item.locked || item.decision_origin !== 'librarian' || !item.librarian_reconsidered_at) return '';
+  const date = new Date(item.librarian_reconsidered_at);
+  if (!Number.isFinite(date.getTime())) return '';
+  const text = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
+  return `<small>Reconsidered <time datetime="${date.toISOString()}">${esc(text)}</time></small>`;
+}
+
 export function upNextMetadata(item, { detailed = false } = {}) {
   const facts = [];
   const pages = Number(item.total_pages ?? item.edition_page_count);
   if (Number.isFinite(pages) && pages > 0) facts.push(datum('pages', `${Math.round(pages)} pages`, 'Length'));
   facts.push(datum('ownership', upNextOwnership(item), 'Availability'));
   const fit = Number(item.ai_score);
-  if (item.ai_score != null && Number.isFinite(fit)) facts.push(datum('fit', `${fit.toFixed(1)}/10`, 'Next Fit'));
+  if (item.decision_origin !== 'librarian' && item.ai_score != null && Number.isFinite(fit)) {
+    facts.push(datum('fit', detailed ? `Next Fit ${fit.toFixed(1)}/10` : `${fit.toFixed(1)}/10`, 'Next Fit'));
+  }
+  const compatibility = Number(item.match_score_10);
+  if (detailed && item.match_score_10 != null && Number.isFinite(compatibility)) {
+    facts.push(datum('fit', `Match ${compatibility.toFixed(1)}/10`, 'Long-term compatibility'));
+  }
   const rating = Number(item.public_rating_5);
   if (item.public_rating_5 != null && Number.isFinite(rating) && rating > 0) {
     const provider = String(item.public_rating_provider || '').trim();

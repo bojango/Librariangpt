@@ -28,7 +28,11 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
   }));
   let queue = books.slice(0, 8).map((b, i) => ({ ...b, queue_id: `queue-${i + 1}`, position: i + 1,
     source: i === 0 ? 'Manual' : 'AI', locked: i === 0, ai_score: 9.3 - i * .2,
-    reason: 'After the current read, this subject follows your temporary interest in a shorter nonfiction book.' }));
+    decision_origin: ['pinned', 'intent', 'librarian', 'fallback'][i] ?? 'fallback',
+    librarian_reconsidered_at: i === 2 ? '2026-11-24T10:00:00Z' : null,
+    match_score_10: i === 2 ? 8.7 : null,
+    reason: i === 2 ? 'An excavation story follows your interest in archaeology.' :
+      'After the current read, this subject follows your temporary interest in a shorter nonfiction book.' }));
   const calls = [];
   const gates = { edit: null, queueRead: null };
   let failNextEdit = false;
@@ -42,7 +46,7 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
     const path = url.pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/auth/v1/user') return json(user);
-    if (path.endsWith('/v_up_next')) {
+    if (path.endsWith('/v_up_next_contextual')) {
       const captured = queue;
       calls.push({ name: 'queue_read' });
       const gate = gates.queueRead;
@@ -117,7 +121,22 @@ test('real app refreshes before queue load, shows five and manages all reserves'
   await page.getByRole('button', { name: 'Reconsider unlocked picks' }).click();
   await expect(page.getByRole('dialog')).toHaveAttribute('aria-busy', 'false');
   expect(calls.some(c => c.name === 'edit_up_next' && c.args.p_action === 'refresh')).toBe(true);
-  await expect(page.locator('.upnext-card').first()).toContainText('locked');
+  await expect(page.locator('.upnext-card').first()).toContainText('Your pinned choice');
+});
+
+test('Home explains the committed origins and separates suggestion timing from compatibility', async ({ page }) => {
+  await plannerApp(page);
+  const cards = page.locator('.upnext-card');
+  await expect(cards.locator('.upnext-source')).toHaveText([
+    'Your pinned choice', 'Your reading intention', 'Librarian suggestion', 'Automatic fallback', 'Automatic fallback'
+  ]);
+  await cards.nth(2).click();
+  const detail = page.getByRole('dialog');
+  await expect(detail.getByText('An excavation story follows your interest in archaeology.')).toBeVisible();
+  await expect(detail.getByText('Reconsidered')).toBeVisible();
+  await expect(detail.locator('time')).toHaveAttribute('datetime', '2026-11-24T10:00:00.000Z');
+  await expect(detail.getByTitle('Long-term compatibility')).toHaveText('Match 8.7/10');
+  await expect(detail.getByTitle('Next Fit')).toHaveCount(0);
 });
 
 test('a failed Read now action can be retried from the same Up Next card', async ({ page }) => {
@@ -174,7 +193,7 @@ test('real manager reorders, locks, unlocks, adds and removes in one modal', asy
   await selector.selectOption(books[9].id);
   await page.getByRole('button', { name: 'Add to queue', exact: true }).click();
   await expect(dialog).toHaveAttribute('aria-busy', 'false');
-  await expect(dialog.locator('[data-queue-id="queue-10"]')).toContainText('Your pick · locked');
+  await expect(dialog.locator('[data-queue-id="queue-10"]')).toContainText('Your pinned choice');
   await expect(selector.locator(`option[value="${books[9].id}"]`)).toHaveCount(0);
   await expect(page.locator('#toast')).toContainText('position 9');
   expect(calls.filter(c => c.name === 'library_read' || c.name === 'queue_read')).toHaveLength(2);
@@ -267,7 +286,7 @@ for (const theme of ['reading-room', 'terminal']) {
     await expect(page.locator('.upnext-card').first()).toContainText(book.title);
     release();
     await expect(page.locator('#toast')).toContainText('position 1');
-    await expect(page.locator('.upnext-card').first()).toContainText('Your pick · locked');
+    await expect(page.locator('.upnext-card').first()).toContainText('Your pinned choice');
     await expect(page.locator(`[data-upnext-id="queue-2"]`)).toHaveCount(1);
     expect(calls.filter(c => c.name === 'library_read' || c.name === 'queue_read')).toHaveLength(2);
     await page.evaluate(id => { location.hash = `#/book/${id}`; }, books[0].id);
