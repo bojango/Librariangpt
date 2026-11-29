@@ -2,6 +2,8 @@
 
 Audit date 29 November 2026. Baseline `5dd2a67f107d26ea58746ae29073fa710d512a00` from `main`. Development branch `audit/reading-room-phase-1`. Production project `fbbpovieqfsjunmqtxvf` was inspected through read-only SQL, the migration registry, Edge source inventory and advisors.
 
+The [release readiness report](phase-1-release-readiness.md) records the fresh backup restore, final drift and generation 128 compatibility checks, and the rehearsed cutover and rollback commands.
+
 ## PR #29 release-blocker correction
 
 **High severity, fixed on the branch.** The original progress migration copied the pre-October `v_library` fixture. That removed production's book-first URL precedence for locked covers, the source and verification fallback rules, and the combined book/edition lock. A read-only comparison on 29 November found four conflicting locked cover URLs, four changed boolean lock projections and 14 source or verification differences. The raw edition-only lock would also return `NULL` for one additional row without an edition. Neither Phase 1 migration was present in production migration history at the review.

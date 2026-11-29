@@ -8,8 +8,8 @@ import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [bin, archive] = process.argv.slice(2);
-assert.ok(bin && archive, 'Usage: node scripts/verify-phase-one-postgres.mjs <PostgreSQL bin> <schema archive>');
+const [bin, archive, releaseDirectory] = process.argv.slice(2);
+assert.ok(bin && archive, 'Usage: node scripts/verify-phase-one-postgres.mjs <PostgreSQL bin> <schema archive> [release SQL directory]');
 const executable = name => resolve(bin, name + (process.platform === 'win32' ? '.exe' : ''));
 const root = resolve('output/phase1-review');
 await mkdir(root, { recursive: true });
@@ -134,7 +134,7 @@ try {
   const viewAcl = "select relacl::text || reloptions::text from pg_class where oid='public.v_library'::regclass;";
   const routines = `select jsonb_object_agg(p.oid::regprocedure::text,jsonb_build_object(
       'acl',p.proacl::text,'config',p.proconfig,'definer',p.prosecdef,'volatility',p.provolatile,
-      'body',md5(pg_get_functiondef(p.oid))))
+      'body',md5(replace(pg_get_functiondef(p.oid),chr(13)||chr(10),chr(10)))))
     from pg_proc p where p.oid in ('private.next_read_candidates(uuid)'::regprocedure,
       'private.edit_next_read_queue(text,jsonb)'::regprocedure,
       'public.update_reading_progress(uuid,integer,text)'::regprocedure,
@@ -145,7 +145,15 @@ try {
     'supabase/migrations/20261129092003_phase1_up_next_intent_and_reorder.sql',
     'supabase/migrations/20261129092316_phase1_reading_progress_integrity.sql'
   ];
-  psql((await Promise.all(migrationPaths.map(file => readFile(file, 'utf8')))).join('\n'), ['--single-transaction', '-f', '-']);
+  if (releaseDirectory) {
+    psql(`create schema supabase_migrations;
+      create table supabase_migrations.schema_migrations(version text primary key, statements text[], name text,
+        created_by text, idempotency_key text, rollback text[]);`);
+    psql(await readFile(join(releaseDirectory,'apply.sql'),'utf8'), ['-f','-']);
+    assert.equal(psql("select count(*) from supabase_migrations.schema_migrations where length(statements[1])>1000;"), '2');
+  } else {
+    psql((await Promise.all(migrationPaths.map(file => readFile(file, 'utf8')))).join('\n'), ['--single-transaction', '-f', '-']);
+  }
   assert.equal(psql(legacyView).replace(/,\n\s+l\.total_pages AS reading_total_pages(?=\n)/, ''), before.view);
   assert.equal(psql(viewAcl), before.acl);
   assert.deepEqual(value(legacyRows), before.rows);
@@ -168,11 +176,20 @@ try {
   checkPermission('authenticated', finish(100), /Not authorized/, stranger);
   checkPermission('authenticated', `select private.next_read_candidates('${owner}')`, /permission denied/);
 
+  // Shell generation 128 sends separate length/progress RPCs.
+  assert.equal(psql(`begin; ${claims()}
+    do $$ begin perform public.set_reading_page_count('${book}',440,'frontend'); end $$;
+    select public.update_reading_progress('${book}',90,'frontend')->>'page';
+    rollback;`), '90');
   const planner = value(`begin; ${claims()}
     do $$ begin perform public.refresh_up_next('phase_one_fixture',true); end $$;
     select jsonb_agg(queue_id order by position) from public.v_up_next;
     commit;`);
   assert.equal(planner.length, 2);
+  // Generation 128 submits the full order without moved_queue_id.
+  const legacyArgs = JSON.stringify({ expected_queue_ids: planner, queue_ids: [...planner].reverse() });
+  const legacyOrder = value(`begin; ${claims()} select public.edit_up_next('reorder','${legacyArgs}'); rollback;`);
+  assert.deepEqual(legacyOrder.map(row => [row.queue_id,row.source,row.locked]), [...planner].reverse().map(queueId => [queueId,'Manual',true]));
   const args = JSON.stringify({ expected_queue_ids: planner, queue_ids: [...planner].reverse(), moved_queue_id: planner[1] });
   const reordered = value(`begin; ${claims()} select public.edit_up_next('reorder','${args}'); commit;`);
   assert.deepEqual(reordered.map(row => [row.queue_id,row.source,row.locked]), [[planner[1], 'Manual', true], [planner[0], 'AI', false]]);
@@ -202,7 +219,15 @@ try {
   assert.equal(psql(`select s.current_page,s.total_pages,l.current_page,l.total_pages,e.page_count,t.end_page,t.progress_state
     from public.reading_sessions s join public.library_entries l on l.book_id=s.book_id
     join public.editions e on e.id=s.edition_id join public.reading_time_sessions t on t.reading_session_id=s.id;`), '120|460|120|460|460|110|submitted');
-  console.log('Both migrations verified on restored PostgreSQL schema. View and grants preserved. Queue mutation, role boundaries and concurrent reading/NFC cases passed.');
+  if (releaseDirectory) {
+    const queueBefore = psql('select jsonb_agg(to_jsonb(q) order by position) from public.up_next_queue q;');
+    psql(await readFile(join(releaseDirectory,'rollback-queue.sql'),'utf8'), ['-f','-']);
+    assert.deepEqual(value(routines),before.functions);
+    assert.equal(psql('select jsonb_agg(to_jsonb(q) order by position) from public.up_next_queue q;'),queueBefore);
+    assert.equal(psql("select count(*) from supabase_migrations.schema_migrations where name='phase_one_queue_rollback';"),'1');
+    assert.equal(psql(`begin; ${claims()} select public.save_reading_progress('${book}',121,460)->>'page'; rollback;`),'121');
+  }
+  console.log('Both migrations verified on restored PostgreSQL schema. View and grants preserved. Legacy frontend RPCs, queue mutation, role boundaries and concurrent reading/NFC cases passed.');
 } finally {
   if (started) run('pg_ctl', [...cluster, '-m', 'fast', 'stop']);
 }
