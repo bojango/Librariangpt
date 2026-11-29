@@ -4,6 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { bookId, owner, plannerDb, queue, rpc, sessionId } from '../helpers/planner-db.js';
 import { enrichmentDb } from '../helpers/enrichment-db.js';
 
+const readingMigration = 'supabase/migrations/20261129092316_phase1_reading_progress_integrity.sql';
+const deployedLibrary = 'tests/fixtures/v-library-deployed-phase-one.sql';
+
 test('the November transition promotes available named books without requiring recommendation records', async t => {
   const db = await plannerDb({ phaseOne: false });
   t.after(() => db.close());
@@ -59,9 +62,11 @@ test('progress length and page persist atomically with the stored reading length
   const db = await enrichmentDb({ hardened: false });
   t.after(() => db.close());
   await db.exec(`
-    create or replace function auth.uid() returns uuid language sql stable as $$ select '${owner}'::uuid $$;
+    create or replace function auth.uid() returns uuid language sql stable as $$
+      select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
     insert into auth.users values ('${owner}'),('${bookId(9)}');
     update private.app_state set owner_user_id='${owner}';
+    select set_config('request.jwt.claim.sub','${owner}',false);
     insert into public.books(id,title) values ('${bookId(1)}','Reading fixture');
     insert into public.editions(id,book_id,page_count) values ('${bookId(2)}','${bookId(1)}',432);
     insert into public.library_entries(user_id,book_id,overall_status,ownership_status,current_edition_id,current_page)
@@ -73,19 +78,84 @@ test('progress length and page persist atomically with the stored reading length
     grant select,insert,update on all tables in schema public to authenticated;
     grant usage,select on all sequences in schema public to authenticated;
   `);
-  await db.exec(await readFile('tests/fixtures/v-library-production.sql', 'utf8'));
-  await db.exec(await readFile('supabase/migrations/20261129092316_phase1_reading_progress_integrity.sql', 'utf8'));
+  await db.exec(await readFile(deployedLibrary, 'utf8'));
+  await db.exec(await readFile(readingMigration, 'utf8'));
+  await db.exec(`
+    create function private.reject_fixture_progress() returns trigger language plpgsql as $$
+    begin
+      if new.page=440 then
+        if new.total_pages_snapshot is distinct from 450
+           or not exists(select 1 from public.reading_sessions where id=new.session_id and total_pages=450 and current_page=440)
+           or not exists(select 1 from public.library_entries where book_id=new.book_id and total_pages=450 and current_page=440)
+           or not exists(select 1 from public.editions where book_id=new.book_id and page_count=450 and page_count_verified and identity_locked)
+           or not exists(select 1 from public.library_events where session_id=new.session_id and event_type='page_count_set') then
+          raise exception 'Fixture reached progress insert without the expected first-stage changes';
+        end if;
+        raise exception 'Injected failure after page-count changes' using errcode='23514';
+      end if;
+      return new;
+    end $$;
+    create trigger reject_fixture_progress before insert on public.progress_logs
+      for each row execute function private.reject_fixture_progress();
+  `);
   await db.exec('begin; set local role authenticated');
   const save = (page, total) => rpc(db, 'save_reading_progress', [bookId(1), page, total]);
   const view = () => db.query('select total_pages,reading_total_pages,edition_page_count from public.v_library').then(result => result.rows[0]);
+  const persisted = () => db.query(`select
+    (select jsonb_agg(to_jsonb(s)) from reading_sessions s) sessions,
+    (select jsonb_agg(to_jsonb(l)) from library_entries l) library,
+    (select jsonb_agg(to_jsonb(e)) from editions e) editions,
+    (select jsonb_agg(to_jsonb(p)) from progress_logs p) progress,
+    (select jsonb_agg(to_jsonb(e)) from library_events e) events`).then(result => result.rows[0]);
   assert.deepEqual(await view(), { total_pages: 432, reading_total_pages: null, edition_page_count: 432 });
   await assert.rejects(save(451, 450), /Page exceeds total pages/);
   assert.deepEqual(await view(), { total_pages: 432, reading_total_pages: null, edition_page_count: 432 });
   assert.equal((await db.query('select count(*) n from public.progress_logs')).rows[0].n, 0);
+  const before = await persisted();
+  await assert.rejects(save(440, 450), { code: '23514', message: 'Injected failure after page-count changes' });
+  assert.deepEqual(await persisted(), before);
   assert.equal((await save(449, 450)).page, 449);
   assert.deepEqual(await view(), { total_pages: 450, reading_total_pages: 450, edition_page_count: 450 });
   assert.deepEqual((await db.query('select page,total_pages_snapshot from public.progress_logs')).rows, [{ page: 449, total_pages_snapshot: 450 }]);
   await db.exec('rollback; begin; set local role anon');
   await assert.rejects(save(90, null), { code: '42501' });
+  await db.exec(`rollback; begin; set local role authenticated; select set_config('request.jwt.claim.sub','${bookId(9)}',true)`);
+  await assert.rejects(save(90, null), /Not authorized/);
+  await db.exec('rollback; begin; set local role service_role');
+  await assert.rejects(save(90, null), { code: '42501' });
   await db.exec('rollback');
+});
+
+test('the Phase 1 view appends reading pages and preserves every existing cover projection', async t => {
+  const db = await enrichmentDb({ hardened: false });
+  t.after(() => db.close());
+  await db.exec(await readFile(deployedLibrary, 'utf8'));
+  await db.exec(`insert into auth.users values ('${owner}')`);
+  // Conflicting locked book/edition, edition-only lock, no edition, and a
+  // locked book without its own URL. Present false verification is intentional.
+  const cases = [
+    { book: ['book-cover', 'book-source', true, true], edition: ['edition-cover', 'edition-source', false, true], expected: ['book-cover', 'book-source', true, true] },
+    { book: ['book-cover', 'book-source', true, false], edition: ['edition-cover', 'edition-source', false, true], expected: ['edition-cover', 'edition-source', false, true] },
+    { book: ['book-cover', 'book-source', true, false], edition: null, expected: ['book-cover', 'book-source', true, false] },
+    { book: [null, null, false, true], edition: ['edition-cover', 'edition-source', true, false], expected: ['edition-cover', null, false, true] },
+    { book: ['book-cover', 'book-source', true, true], edition: ['edition-cover', 'edition-source', false, false], expected: ['book-cover', 'book-source', true, true] }
+  ];
+  for (const [i, item] of cases.entries()) {
+    const bid = bookId(i + 1);
+    const eid = item.edition ? bookId(i + 21) : null;
+    await db.query('insert into public.books(id,title,cover_url_preferred,cover_source,cover_verified,cover_locked) values($1,$2,$3,$4,$5,$6)', [bid, `Cover case ${i}`, ...item.book]);
+    if (eid) await db.query('insert into public.editions(id,book_id,cover_url,cover_source,cover_verified,cover_locked,page_count) values($1,$2,$3,$4,$5,$6,432)', [eid, bid, ...item.edition]);
+    await db.query('insert into public.library_entries(user_id,book_id,current_edition_id,total_pages) values($1,$2,$3,$4)', [owner, bid, eid, i === 0 ? 423 : null]);
+  }
+  const definition = () => db.query("select pg_get_viewdef('public.v_library'::regclass,true) as sql").then(result => result.rows[0].sql);
+  const rows = () => db.query('select to_jsonb(v) as row from public.v_library v order by id').then(result => result.rows.map(({ row }) => row));
+  const before = await rows();
+  const originalDefinition = await definition();
+  await db.exec(await readFile(readingMigration, 'utf8'));
+  const after = await rows();
+  assert.equal((await definition()).replace(/,\n\s+l\.total_pages AS reading_total_pages(?=\n)/, ''), originalDefinition);
+  assert.deepEqual(after.map(({ reading_total_pages, ...legacy }) => legacy), before);
+  assert.deepEqual(after.map(row => [row.cover_url,row.cover_source,row.cover_verified,row.cover_locked]), cases.map(item => item.expected));
+  assert.deepEqual(after.map(row => row.reading_total_pages), [423, null, null, null, null]);
+  assert.equal(after[1].total_pages, 432);
 });

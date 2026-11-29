@@ -28,6 +28,7 @@ grant execute on function public.save_reading_progress(uuid,integer,integer) to 
 
 -- Preserve the existing effective page count for callers. Expose the stored
 -- reading length independently so it can be labelled separately from an estimate.
+-- Captured from deployed pg_get_viewdef on 2026-11-29. Append only the new column.
 create or replace view public.v_library with (security_invoker=true) as
  SELECT b.id,
     b.legacy_id,
@@ -60,9 +61,18 @@ create or replace view public.v_library with (security_invoker=true) as
     l.user_review,
     l.review_notes,
     l.reviewed_at,
-    COALESCE(e.cover_url, b.cover_url_preferred) AS cover_url,
-    e.cover_source,
-    e.cover_verified,
+        CASE
+            WHEN b.cover_locked THEN COALESCE(b.cover_url_preferred, e.cover_url)
+            ELSE COALESCE(e.cover_url, b.cover_url_preferred)
+        END AS cover_url,
+        CASE
+            WHEN b.cover_locked THEN b.cover_source
+            ELSE COALESCE(e.cover_source, b.cover_source)
+        END AS cover_source,
+        CASE
+            WHEN b.cover_locked THEN b.cover_verified
+            ELSE COALESCE(e.cover_verified, b.cover_verified)
+        END AS cover_verified,
     e.format AS edition_format,
     e.binding,
     e.publisher,
@@ -93,7 +103,7 @@ create or replace view public.v_library with (security_invoker=true) as
     pr.source_url AS public_rating_url,
     pr.fetched_at AS public_rating_fetched_at,
     b.notes,
-    e.cover_locked,
+    b.cover_locked OR COALESCE(e.cover_locked, false) AS cover_locked,
     e.cover_uploaded_by_user,
     e.exact_copy_verified,
     e.exact_copy_verified_at,

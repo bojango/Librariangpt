@@ -41,9 +41,10 @@ availability depends on the local app/host, account limits and connector access.
 Do not claim an always-on cloud AI service. The metadata cron runs in Supabase
 independently of this local inference runner.
 
-The active `Collection Librarian` heartbeat checks this thread every six hours,
-claiming at most twelve books per run. Routine empty checks perform no external
-AI API requests. The deployment does not buy credits or introduce AI API billing.
+The active `Collection Librarian` heartbeat was configured for one run every
+24 hours when reviewed on 29 November 2026, with at most twelve books per run.
+Routine empty checks perform no external AI API requests. The inference route
+uses the account's existing Codex allowance.
 When a reviewed official source supplies a missing description, the trusted
 connector may call `record_catalogue_source_summary(work_key,title,authors,
 source_url,summary)`. It checks identity and fills only an empty synopsis, with
