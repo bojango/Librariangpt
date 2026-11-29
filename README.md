@@ -50,13 +50,13 @@ Then open <http://127.0.0.1:4173>.
 1. Run `npm ci && npm run build`.
 2. Apply any new migrations in `supabase/migrations/` and deploy only Edge Functions changed by the release.
 3. Commit `dist/app.js` and `dist/app.js.map`.
-4. Publish the repository root with GitHub Pages.
+4. Publish the staged public files through the GitHub Pages workflow.
 
 The service worker uses a versioned application-shell cache, network-first navigation, release-bounded cover caches, and never caches canonical Supabase API responses.
 
 ## Supabase source control
 
-Current deployed database migration statements and all current deployed Edge Function sources were exported read-only into `supabase/`. Deployment metadata beside each function records the deployed version, JWT setting, and checksum. Secrets are referenced only through runtime environment variables.
+The `supabase/` directory includes historical read-only exports and later source changes. The [Phase 1 audit](docs/phase-1-stability-audit.md#deployment-drift-and-security) records the latest production comparison. Secrets are referenced through runtime environment variables.
 
 Review `supabase/README.md` before any backend deployment. Never place service-role keys or provider secrets in this repository.
 

@@ -7,7 +7,7 @@ export const bookId = n => `20000000-0000-0000-0000-${String(n).padStart(12, '0'
 export const sessionId = '30000000-0000-0000-0000-000000000001';
 export const migrationPath = 'supabase/migrations/20260929115125_contextual_next_read_planner.sql';
 
-export async function plannerDb() {
+export async function plannerDb({ phaseOne = true } = {}) {
   const db = new PGlite();
   await db.exec(`
     create role anon; create role authenticated; create role service_role bypassrls;
@@ -46,6 +46,7 @@ export async function plannerDb() {
   await db.exec(await readFile('supabase/migrations/20260929172447_specific_next_read_reasons.sql', 'utf8'));
   await db.exec(await readFile('supabase/migrations/20260929172647_precise_next_read_evidence.sql', 'utf8'));
   await db.exec(await readFile('supabase/migrations/20261125192120_up_next_interactive_edits.sql', 'utf8'));
+  if (phaseOne) await db.exec(await readFile('supabase/migrations/20261129092003_phase1_up_next_intent_and_reorder.sql', 'utf8'));
   return db;
 }
 

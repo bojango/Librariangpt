@@ -1,6 +1,6 @@
-const GENERATION = '128';
+const GENERATION = '129';
 const SHELL = `reading-room-shell-v${GENERATION}`;
-const COVERS = 'reading-room-covers-v3';
+const COVERS = 'reading-room-covers-v4';
 const AWARD_LOGOS = 'reading-room-award-logos-v1';
 const APP_SHELL = [
   './',
@@ -60,15 +60,15 @@ self.addEventListener('activate', event => {
       || key.startsWith('librariangpt-shell-')
       || key.startsWith('librariangpt-covers-')
       || key.startsWith('librariangpt-data-'))
-    .map(key => caches.delete(key)))));
-  self.clients.claim();
+    .map(key => caches.delete(key)))).then(() => self.clients.claim()));
 });
 
 function isCover(url, request) {
   return request.destination === 'image' && (url.hostname === 'covers.openlibrary.org'
-    || url.hostname.endsWith('googleusercontent.com')
+    || url.hostname === 'googleusercontent.com' || url.hostname.endsWith('.googleusercontent.com')
     || url.hostname === 'books.google.com'
-    || url.hostname.endsWith('.supabase.co'));
+    || (url.hostname.endsWith('.supabase.co')
+      && url.pathname.startsWith('/storage/v1/object/public/book-covers/')));
 }
 
 function isAwardLogo(url, request) {
@@ -88,7 +88,7 @@ async function networkFirst(request, fallback = './index.html') {
   }
 }
 
-async function staleCover(request) {
+async function staleCover(request, event) {
   const url = new URL(request.url);
   const cache = await caches.open(COVERS);
   const cached = await cache.match(request);
@@ -106,7 +106,11 @@ async function staleCover(request) {
     if (response.ok || response.type === 'opaque') await cache.put(request, response.clone());
     return response;
   });
-  return cached || update.catch(() => new Response('', { status: 504 }));
+  if (cached) {
+    event.waitUntil(update.catch(() => undefined));
+    return cached;
+  }
+  return update.catch(() => new Response('', { status: 504 }));
 }
 
 async function staleAwardLogo(request, event) {
@@ -138,7 +142,7 @@ self.addEventListener('fetch', event => {
   if (url.hostname.endsWith('.supabase.co') && !isCover(url, event.request)) return;
 
   if (isCover(url, event.request)) {
-    event.respondWith(staleCover(event.request));
+    event.respondWith(staleCover(event.request, event));
     return;
   }
 

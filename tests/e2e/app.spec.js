@@ -580,7 +580,7 @@ test.describe('service-worker-controlled document', () => {
     expect(state).toMatchObject({
       generation: shellGeneration,
       shell_cache: `reading-room-shell-v${shellGeneration}`,
-      cover_cache: 'reading-room-covers-v3',
+      cover_cache: 'reading-room-covers-v4',
       award_logo_cache: 'reading-room-award-logos-v1',
       award_logo_cache_hits: 0,
       award_logo_cache_misses: 0,

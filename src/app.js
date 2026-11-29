@@ -1,4 +1,4 @@
-import { supabase } from './data/supabase.js';
+import { clearInflightRequests, supabase } from './data/supabase.js';
 import { loadTimeSession, loadNfcDestination, loadPendingStart, controlTimeSession, setTimeSessionKind, finishTimeSession } from './data/nfc.js';
 import { readingSessionFinishView } from './views/reading-session-finish.js';
 import { readingSessionActiveView } from './views/reading-session-active.js';
@@ -61,12 +61,16 @@ const store = createAppState();
 let router;
 let previousRoute = 'home';
 let dataLoad = null;
+let sessionGeneration = 0;
 let queueManager = null;
 let queueEdit = null;
 let queueGeneration = 0;
 let queueReadVersion = 0;
 let queueNeedsRead = false;
 let libraryLoaded = false;
+let libraryLoadError = null;
+let readingDataRevision = 0;
+let snapshotReadingRevision = 0;
 let scrollRestoreFrame = null;
 let sessionBootstrapUser = null;
 let scrollTrackingSuspended = false;
@@ -79,17 +83,18 @@ let collectionRefresh = null;
 
 async function refreshCollections() {
   if(collectionRefresh || !store.value.session || store.value.pathDraft || store.value.pathSaving) return;
-  const userId=store.value.session.user.id,route={...store.value.route};
+  const generation=sessionGeneration,route={...store.value.route};
   const before=JSON.stringify(store.value.collectionData);
-  collectionRefresh=loadCollectionData().then(async data=>{
-    if(store.value.session?.user?.id!==userId || store.value.pathDraft || store.value.pathSaving) return;
+  const pending=loadCollectionData().then(async data=>{
+    if(sessionGeneration!==generation || store.value.pathDraft || store.value.pathSaving) return;
     // Retain a previously loaded catalogue during a temporary provider/API error.
     const next=data.error&&store.value.collectionData?.available?{...store.value.collectionData,error:data.error}:data;
     if(before===JSON.stringify(next)) return;
     store.value.collectionData=next;
     if(sameRoute(store.value.route,route)&&['collections','collection','book'].includes(route.name)) await renderRoute(route,{mode:'refresh'});
-  }).catch(error=>console.info('[Reading Room] collection refresh deferred:',error?.message || error)).finally(()=>{collectionRefresh=null;});
-  return collectionRefresh;
+  }).catch(error=>console.info('[Reading Room] collection refresh deferred:',error?.message || error)).finally(()=>{if(collectionRefresh===pending)collectionRefresh=null;});
+  collectionRefresh=pending;
+  return pending;
 }
 
 function paintFeed() {
@@ -348,6 +353,10 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
     } catch { if (store.isCurrent(version)) paint(errorView('This reading session is unavailable. Sign in as its owner.'), { renderMode: mode }); }
     return;
   }
+  if (!libraryLoaded && libraryLoadError) {
+    paint(errorView(libraryLoadError, { retryLibrary: true }), { renderMode: mode });
+    return;
+  }
   if (!store.value.books.length && !['collections','collection'].includes(route.name) && !(route.name==='book'&&catalogueBook(store.value,route.bookId))) { paint(claimView(), { renderMode: mode }); diagnostics.event('route_render_complete', { route: route.name, mode, render_generation: version }); return; }
 
   if (route.name === 'book') {
@@ -380,6 +389,15 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
   }
 
   store.value.detail = null;
+  if (route.name === 'profile' && snapshotReadingRevision !== readingDataRevision) {
+    try {
+      if (dataLoad) await dataLoad;
+      if (store.isCurrent(version) && snapshotReadingRevision !== readingDataRevision) await loadSnapshot();
+    } catch (error) {
+      diagnostics.event('profile_snapshot_deferred', { name: error?.name, message: error?.message });
+    }
+    if (!store.isCurrent(version)) return;
+  }
   const options = mode === 'navigation'
     ? { restore: true, restoreY: routeRestoreY, transition, renderMode: mode }
     : mode === 'startup'
@@ -484,12 +502,15 @@ async function loadSnapshot() {
   const started = performance.now();
   diagnostics.event('snapshot_load_start');
   const snapshotUser = store.value.session.user.id;
+  const generation = sessionGeneration;
+  const readingRevision = readingDataRevision;
   const snapshotQueueGeneration = queueGeneration;
   const snapshotDuringEdit = Boolean(queueEdit);
-  dataLoad = refreshLibrary().then(snapshot => {
-    if (store.value.session?.user?.id !== snapshotUser) return snapshot;
+  const pending = refreshLibrary().then(snapshot => {
+    if (generation !== sessionGeneration || store.value.session?.user?.id !== snapshotUser) return snapshot;
     const { upNext, ...library } = snapshot;
     store.update(library);
+    snapshotReadingRevision = readingRevision;
     if (snapshotDuringEdit || queueEdit || snapshotQueueGeneration !== queueGeneration) {
       queueNeedsRead = true;
       void reconcileUpNext();
@@ -499,14 +520,20 @@ async function loadSnapshot() {
     }
     syncQueueControls();
     libraryLoaded = true;
+    libraryLoadError = null;
     diagnostics.event('snapshot_load_complete', { duration_ms: Math.round(performance.now() - started), book_count: snapshot.books.length });
     void maybeMapCurrentChapters(snapshot, {
       invoke,
       refresh: () => refresh({ quiet: true, scope: 'library' })
     });
     return snapshot;
-  }).catch(error => { diagnostics.event('snapshot_load_failed', { duration_ms: Math.round(performance.now() - started), name: error?.name, message: error?.message }); throw error; }).finally(() => { dataLoad = null; });
-  return dataLoad;
+  }).catch(error => {
+    if (generation === sessionGeneration && !libraryLoaded) libraryLoadError = error.message || 'Check your connection and retry.';
+    diagnostics.event('snapshot_load_failed', { duration_ms: Math.round(performance.now() - started), name: error?.name, message: error?.message });
+    throw error;
+  }).finally(() => { if (dataLoad === pending) dataLoad = null; });
+  dataLoad = pending;
+  return pending;
 }
 
 async function refresh({ quiet = false, scope = 'library', bookId = null } = {}) {
@@ -515,6 +542,7 @@ async function refresh({ quiet = false, scope = 'library', bookId = null } = {})
   diagnostics.event('refresh_start', { scope, book_id: bookId, route: routeAtStart.name });
   try {
     if (scope === 'book' && routeAtStart.name === 'book' && routeAtStart.bookId === bookId) {
+      readingDataRevision += 1;
       const before = detailFingerprint(store.value.detail);
       clearRequestDedupe();
       const detail = await loadBookDetail(bookId);
@@ -873,6 +901,18 @@ app.addEventListener('click', async event => {
     if (store.value.profileTab === 'feed') void refreshActivity({ background: store.value.activityFeed.loaded });
     return;
   }
+  const retryLibrary = target.closest('[data-retry-library]');
+  if (retryLibrary) {
+    const generation = sessionGeneration;
+    retryLibrary.disabled = true;
+    try {
+      await loadSnapshot();
+      if (generation === sessionGeneration) await renderRoute(parseRoute(), { mode: 'refresh' });
+    } catch {
+      if (generation === sessionGeneration) paint(errorView(libraryLoadError, { retryLibrary: true }));
+    }
+    return;
+  }
   if (target.closest('[data-signout]')) { supabase.auth.signOut(); return; }
   if (target.closest('[data-add-book]')) { openAddBook(); return; }
   if (target.closest('[data-upnext-id]')) { openUpNextDetails(store.value.upNext.find(item => String(item.queue_id || item.id) === target.closest('[data-upnext-id]').dataset.upnextId), store.value.books); return; }
@@ -1196,36 +1236,45 @@ async function init() {
       if (remotePreferences) { preferences = remotePreferences; applyTheme(preferences.selectedTheme, { persist: true }); applyPreferences(preferences, preferences.selectedTheme); cachePreferences(preferences); }
     } catch (error) { console.info('[Reading Room] preference sync deferred:', error?.message || error); }
     try { await loadSnapshot(); }
-    catch (error) { paint(errorView(error.message)); }
+    catch { paint(errorView(libraryLoadError, { retryLibrary: true })); }
     diagnostics.event('auth_bootstrap_complete', { has_library: libraryLoaded });
   } else diagnostics.event('auth_bootstrap_skipped', { reason: 'no_session' });
   await redirectPendingNfcOnStartup();
   router.start();
-  supabase.auth.onAuthStateChange(async (authEvent, nextSession) => {
+  supabase.auth.onAuthStateChange((authEvent, nextSession) => {
+    // Supabase holds its auth lock while notifying listeners.
+    window.setTimeout(() => void handleAuthStateChange(authEvent, nextSession), 0);
+  });
+  async function handleAuthStateChange(authEvent, nextSession) {
     const previousUserId = store.value.session?.user?.id || null;
     const nextUserId = nextSession?.user?.id || null;
     diagnostics.event('auth_state_change', { event_name: authEvent, previous_user_equals_new: previousUserId === nextUserId, had_user: Boolean(previousUserId), has_user: Boolean(nextUserId) });
     const enteringSession = !store.value.session && Boolean(nextSession);
     store.value.session = nextSession;
     if (previousUserId !== nextUserId) {
-      if (queueManager?.isOpen) closeModal();
+      sessionGeneration += 1;
+      dataLoad = null;
+      collectionRefresh = null;
+      clearRequestDedupe();
+      clearInflightRequests();
+      store.beginRender();
+      closeModal();
       queueManager = queueEdit = null;
       queueGeneration += 1;
       queueNeedsRead = false;
-    }
-    if (previousUserId && nextUserId && previousUserId !== nextUserId) {
-      activityLoadVersion += 1;
-      store.value.profileTab = 'feed';
-      store.value.activityFeed = { events: [], loading: false, loaded: false, filter: 'all', cursor: null, hasMore: false, error: null };
-    }
-    if (diagnostics.isEnabled()) await diagnostics.setUserId(nextUserId);
-    if (!nextSession) {
-      store.beginRender();
       disposeSessionDisplay?.(); disposeSessionDisplay = null;
       libraryLoaded = false;
+      libraryLoadError = null;
+      readingDataRevision = snapshotReadingRevision = 0;
       sessionBootstrapUser = null;
       activityLoadVersion += 1;
       store.update({ collectionData: null, pathDraft: null, pathError: null, pathSaving: false, collectionQuery: '', showAuthorCollections: false, collectionAddingKey: null, collectionAddError: null, books: [], recommendations: [], aiRecommendations: [], upNext: [], chapters: [], profile: null, tasteProfile: [], readingHistory: [], readingRecords: null, readingTimeSessions: null, detail: null, profileTab: 'feed', activityFeed: { events: [], loading: false, loaded: false, filter: 'all', cursor: null, hasMore: false, error: null } });
+      if (previousUserId && nextSession) paint(chrome('<p role="status">Loading your library…</p>', 'home'));
+    }
+    const generation = sessionGeneration;
+    if (diagnostics.isEnabled()) await diagnostics.setUserId(nextUserId);
+    if (generation !== sessionGeneration) return;
+    if (!nextSession) {
       paint(authView(store.value.authMode));
       return;
     }
@@ -1236,17 +1285,20 @@ async function init() {
       try {
         try {
           const remotePreferences = await loadRemotePreferences(supabase, nextUserId);
+          if (generation !== sessionGeneration) return;
           if (remotePreferences) { preferences = remotePreferences; applyTheme(preferences.selectedTheme, { persist: true }); applyPreferences(preferences, preferences.selectedTheme); cachePreferences(preferences); }
         } catch (error) { console.info('[Reading Room] preference sync deferred:', error?.message || error); }
+        if (generation !== sessionGeneration) return;
         await loadSnapshot();
-        if (store.value.session?.user?.id !== nextUserId) return;
+        if (generation !== sessionGeneration) return;
         await checkNfcLifecycle({ force: true });
+        if (generation !== sessionGeneration) return;
         await renderRoute({ ...parseRoute() }, { mode: enteringSession ? 'startup' : 'refresh' });
         diagnostics.event('auth_bootstrap_complete', { entering_session: enteringSession });
-      } catch (error) { diagnostics.event('auth_bootstrap_failed', { name: error?.name, message: error?.message }); paint(errorView(error.message)); }
-      finally { if (sessionBootstrapUser === nextUserId) sessionBootstrapUser = null; }
+      } catch (error) { if (generation === sessionGeneration) { diagnostics.event('auth_bootstrap_failed', { name: error?.name, message: error?.message }); paint(errorView(libraryLoadError || error.message, { retryLibrary: !libraryLoaded })); } }
+      finally { if (generation === sessionGeneration) sessionBootstrapUser = null; }
     }
-  });
+  }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(registration => {
     serviceWorkerRegistration = registration;
     connectServiceWorkerDiagnostics(diagnostics, registration).catch(() => {});

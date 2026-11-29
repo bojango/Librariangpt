@@ -1,5 +1,6 @@
 import { escapeHtml } from '../utils/text.js';
 import { coverMarkup } from './cover.js';
+import { positivePageCount, recordedReadingPageCount } from '../utils/reading-pages.js';
 
 export { escapeHtml as esc };
 
@@ -47,8 +48,9 @@ export function pagesPerDay(book, now = new Date()) {
 }
 
 export function estimatedWordCount(book) {
-  const pages = Number(book?.edition_page_count || book?.total_pages);
-  if (!Number.isFinite(pages) || pages <= 0) return null;
+  const pages = recordedReadingPageCount(book)
+    ?? (book?.page_count_verified ? positivePageCount(book.edition_page_count) : null);
+  if (pages == null) return null;
   // Estimate assumes a compact trade-book average of 250 words per page.
   return Math.round(pages * 250);
 }

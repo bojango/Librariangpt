@@ -10,12 +10,22 @@ function completedReadingInterval(session) {
 }
 
 export function bookReadingTime(sessions = [], book = {}, now = new Date()) {
-  const totalSeconds = (sessions || []).reduce((total, session) => {
+  const start = Date.parse(book.started_at);
+  const end = book.completed_at
+    ? Date.parse(book.completed_at) + (/^\d{4}-\d{2}-\d{2}$/.test(book.completed_at) ? 86400000 : 0)
+    : now.getTime();
+  let totalSeconds = 0;
+  let currentReadSeconds = 0;
+  for (const session of sessions || []) {
     const interval = session.book_id === book.id ? completedReadingInterval(session) : null;
-    return total + (interval ? (interval.end - interval.start) / 1000 : 0);
-  }, 0);
+    if (!interval) continue;
+    totalSeconds += (interval.end - interval.start) / 1000;
+    if (Number.isFinite(start) && Number.isFinite(end)) {
+      currentReadSeconds += Math.max(0, Math.min(end, interval.end) - Math.max(start, interval.start)) / 1000;
+    }
+  }
   const days = readingDayCount(book.started_at, book.completed_at, now);
-  return { totalSeconds, perDaySeconds: days == null ? 0 : totalSeconds / Math.max(1, days) };
+  return { totalSeconds, perDaySeconds: days == null ? 0 : currentReadSeconds / Math.max(1, days) };
 }
 
 export function profileReadingTime(sessions = [], now = new Date()) {

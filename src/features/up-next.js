@@ -21,8 +21,9 @@ export function previewQueueEdit(queue, action, args, books) {
   if (action === 'reorder') {
     return args.queue_ids.map((id, index) => {
       const item = queue.find(row => row.queue_id === id);
-      const position = index + 1;
-      return item.position === position ? item : { ...item, position, locked: true, source: 'Manual' };
+      const position = queue[index].position;
+      if (item.position === position) return item;
+      return id === args.moved_queue_id ? { ...item, position, locked: true, source: 'Manual' } : { ...item, position };
     });
   }
   return queue;

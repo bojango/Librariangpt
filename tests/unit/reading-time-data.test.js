@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { loadReadingTimeSessions } from '../../src/data/library.js';
+import { loadReadingHistory, loadReadingTimeSessions } from '../../src/data/library.js';
 
 function clientFor(results) {
   const calls = [];
@@ -40,6 +40,18 @@ test('all-book query handles empty data and rejects page failures instead of ret
   const error = new Error('unavailable');
   const failed = clientFor([{ data: Array(1000).fill({}) }, { error }]);
   await assert.rejects(loadReadingTimeSessions({}, failed.client), error);
+});
+
+test('completed history loads every page with a deterministic final tie-breaker', async () => {
+  const first = Array.from({ length: 1000 }, (_, id) => ({ id }));
+  const { client, calls } = clientFor([{ data: first }, { data: [{ id: 1000 }] }]);
+  assert.equal((await loadReadingHistory(client)).length, 1001);
+  assert.deepEqual(calls.map(call => call.range), [[0, 999], [1000, 1999]]);
+  for (const call of calls) {
+    assert.equal(call.table, 'reading_sessions');
+    assert.equal(call.order, 'id');
+    assert.deepEqual(call.filters, [['eq', 'status', 'Completed']]);
+  }
 });
 
 

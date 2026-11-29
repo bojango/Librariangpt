@@ -1,5 +1,40 @@
 const LEVEL = { fuzzy: 1, provider: 2, stored: 3, exact: 4, user: 5 };
 
+// MARC place codes observed in the catalogue, plus country-level US/UK/Canada codes.
+// MARC and ISO can assign different meanings to the same two-letter code.
+const publicationPlaces = {
+  cc: 'China', ch: 'Taiwan', fr: 'France', is: 'Israel', it: 'Italy',
+  ja: 'Japan', ko: 'South Korea', ne: 'Netherlands', po: 'Portugal',
+  ru: 'Russia', sp: 'Spain', sz: 'Switzerland', tu: 'Türkiye',
+  enk: 'England, United Kingdom', ilu: 'Illinois, United States',
+  mau: 'Massachusetts, United States', meu: 'Maine, United States',
+  miu: 'Michigan, United States', nmu: 'New Mexico, United States',
+  nyu: 'New York, United States', wiu: 'Wisconsin, United States',
+  xxc: 'Canada', xxk: 'United Kingdom', xxu: 'United States',
+  uk: 'United Kingdom', usa: 'United States', xx: null
+};
+
+const languageNames = new Intl.DisplayNames('en-GB', { type: 'language', fallback: 'none' });
+const regionNames = new Intl.DisplayNames('en-GB', { type: 'region', fallback: 'none' });
+
+export function formatPublicationPlace(value) {
+  const place = String(value ?? '').trim();
+  if (!place) return null;
+  if (/^[A-Z]{2}$/.test(place)) return regionNames.of(place) || publicationPlaces[place.toLowerCase()] || null;
+  if (/^[a-z]{2,3}$/i.test(place)) return publicationPlaces[place.toLowerCase()] ?? null;
+  return place;
+}
+
+export function formatMetadataLanguage(value) {
+  const language = String(value ?? '').trim();
+  if (!language) return null;
+  if (/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(language)) {
+    try { return languageNames.of(language) ?? null; }
+    catch { return null; }
+  }
+  return language;
+}
+
 export function confidenceRank(source) {
   return LEVEL[source] || 0;
 }

@@ -6,7 +6,7 @@ async function seedTime(page) {
     const time = (day, hour, minute = 0) => new Date(year, 0, day, hour, minute).toISOString();
     const session = (start, end, extra = {}) => ({ book_id: 'read-1', session_kind: 'reading', started_at: start, ended_at: end, ...extra });
     Object.assign(window.fixtureState.books.find(book => book.id === 'read-1'), { started_at: `${year}-01-01`, completed_at: `${year}-01-05` });
-    window.fixtureRefresh({ readingTimeSessions: [
+    window.fixtureRefresh({ readingRecords: [], readingTimeSessions: [
       session(time(1, 10), time(1, 11)),
       session(time(1, 14), time(1, 14, 30)),
       session(time(2, 23, 30), time(3, 0, 30)),
@@ -23,7 +23,7 @@ test('book reading time preserves the card order, styling, and two-column mobile
   const cards = page.locator('.reading-stats-grid > div');
   await expect(cards.locator('small')).toHaveText(['Started', 'Finished', 'Days reading', 'Pages / day', 'Time reading', 'Time / day', 'Length', 'Est. word count']);
   await expect(cards.nth(4).locator('strong')).toHaveText('03:30:00');
-  await expect(cards.nth(5).locator('strong')).toHaveText('00:52:30');
+  await expect(cards.nth(5).locator('strong')).toHaveText('00:37:30');
   const geometry = await cards.evaluateAll(nodes => nodes.map(node => {
     const rect = node.getBoundingClientRect();
     const style = getComputedStyle(node);
@@ -44,7 +44,8 @@ test('profile reading time uses the existing rows and local calendar aggregates'
   await page.getByRole('tab', { name: 'Stats', exact: true }).click();
   await seedTime(page);
   const rows = page.locator('.profile-stat-row');
-  await expect(rows.locator('span')).toHaveText(['BOOKS READ', 'READ THIS YEAR', 'CURRENTLY READING', 'OWNED / UNREAD', 'WISHLIST', 'AVERAGE RATING', 'KNOWN PAGES READ', 'READING TIME THIS YEAR', 'TOTAL READING TIME', 'AVG READING DAY', 'AVG SESSION']);
+  await expect(rows.locator('span')).toHaveText(['BOOKS READ', 'READ THIS YEAR', 'CURRENTLY READING', 'OWNED / UNREAD', 'WISHLIST', 'AVERAGE RATING', 'PAGES FROM COMPLETED READS', 'READING TIME THIS YEAR', 'TOTAL READING TIME', 'AVG READING DAY', 'AVG SESSION']);
+  await expect(rows.nth(6).locator('strong')).toHaveText('250');
   await expect(rows.nth(7).locator('strong')).toHaveText('2h 30m');
   await expect(rows.nth(8).locator('strong')).toHaveText('3h 30m');
   await expect(rows.nth(9).locator('strong')).toHaveText('52m');

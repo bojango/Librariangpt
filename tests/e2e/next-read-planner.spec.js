@@ -80,7 +80,8 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
         if (action === 'reorder') {
           queue = edit.queue_ids.map((id, i) => {
             const item = queue.find(q => q.queue_id === id);
-            return item.position === i + 1 ? item : { ...item, position: i + 1, locked: true, source: 'Manual' };
+            const position = queue[i].position;
+            return id === edit.moved_queue_id ? { ...item, position, locked: true, source: 'Manual' } : { ...item, position };
           });
         }
         if (action === 'remove') {
@@ -119,6 +120,26 @@ test('real app refreshes before queue load, shows five and manages all reserves'
   await expect(page.locator('.upnext-card').first()).toContainText('locked');
 });
 
+test('a failed Read now action can be retried from the same Up Next card', async ({ page }) => {
+  await plannerApp(page);
+  let attempts = 0;
+  await page.route('**/rpc/start_reading', route => {
+    attempts += 1;
+    return route.fulfill({
+      status: attempts === 1 ? 503 : 200,
+      json: attempts === 1 ? { message: 'Start temporarily unavailable' } : { saved: true }
+    });
+  });
+  await page.locator('.upnext-card').first().click();
+  const read = page.getByRole('button', { name: 'Read now' });
+  await read.click();
+  await expect(page.locator('#toast')).toHaveText('Start temporarily unavailable');
+  await expect(read).toBeEnabled();
+  await read.click();
+  await expect(page.locator('#toast')).toContainText('is now your current read.');
+  expect(attempts).toBe(2);
+});
+
 test('real manager reorders, locks, unlocks, adds and removes in one modal', async ({ page }, testInfo) => {
   const { calls, books } = await plannerApp(page);
   const currentHeading = await page.locator('#app main > :first-child').elementHandle();
@@ -141,6 +162,8 @@ test('real manager reorders, locks, unlocks, adds and removes in one modal', asy
     expect(await dialog.evaluate(node => node.scrollTop)).toBe(scroll);
   }
   expect(calls.find(c => c.args?.p_action === 'reorder').args.p_args.queue_ids).toHaveLength(8);
+  expect(calls.find(c => c.args?.p_action === 'reorder').args.p_args.moved_queue_id).toBe('queue-7');
+  await expect(dialog.locator('[data-queue-id="queue-6"]').getByRole('button', { name: 'Lock', exact: true })).toBeEnabled();
   await expect(page.locator('[data-upnext-id="queue-7"]')).toBeVisible();
   expect(await cover.evaluate(node => node.isConnected)).toBe(true);
   await page.locator('[data-queue-id="queue-1"] [data-queue-remove]').click();
