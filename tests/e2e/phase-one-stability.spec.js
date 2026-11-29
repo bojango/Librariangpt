@@ -9,6 +9,17 @@ function json(route, value, status = 200) {
 test('password sign-in releases the auth lock and loads the private library', async ({ page }) => {
   await mockApp(page, { authenticated: false });
   const user = { id: '10000000-0000-0000-0000-000000000001', aud: 'authenticated', role: 'authenticated', email: 'fixture@example.test' };
+  await page.addInitScript(email => {
+    const forms = new Set();
+    const observer = new MutationObserver(() => {
+      const form = document.querySelector('#auth-form');
+      if (!form || forms.has(form)) return;
+      forms.add(form);
+      // Enter a value as soon as the first form is rendered, before deferred auth notifications.
+      if (forms.size === 1) form.querySelector('input[type=email]').value = email;
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  }, user.email);
   const expires_at = Math.floor(Date.now() / 1000) + 3600;
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const access_token = `${encode({ alg: 'HS256' })}.${encode({ sub: user.id, exp: expires_at })}.fixture`;
@@ -16,9 +27,11 @@ test('password sign-in releases the auth lock and loads the private library', as
     user, access_token, expires_at, expires_in: 3600, refresh_token: 'fixture', token_type: 'bearer'
   }));
   await page.goto('/');
-  await page.getByLabel('Email').fill(user.email);
   await page.getByLabel('Password').fill('fixture-password');
+  await expect(page.getByLabel('Email')).toHaveValue(user.email);
+  const tokenRequest = page.waitForRequest('**/auth/v1/token?grant_type=password');
   await page.locator('#auth-form').getByRole('button', { name: 'Sign in' }).click();
+  expect((await tokenRequest).postDataJSON().email).toBe(user.email);
   await expect(page.locator('#app')).toHaveAttribute('data-route-view', 'home');
   await expect(page.getByRole('heading', { name: 'NFC Test Book', exact: true })).toBeVisible();
   await page.reload();
@@ -178,7 +191,7 @@ test.describe('installed app shell', () => {
       online = false;
       await page.goto(`${url}?after-network-loss`);
       await expect(page.getByLabel('Email')).toBeVisible();
-      await expect(page.locator('meta[name="reading-room-generation"]')).toHaveAttribute('content', '129');
+      await expect(page.locator('meta[name="reading-room-generation"]')).toHaveAttribute('content', '130');
     } finally {
       await new Promise(resolve => proxy.close(resolve));
     }

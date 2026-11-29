@@ -22,6 +22,7 @@ async function setup(t) {
   const db = await plannerDb();
   t.after(() => db.close());
   for (const file of ['20260908080146_ai_recommendation_shelf.sql', '20261020205229_collections_reading_paths.sql',
+    '20260908173820_delete_library_book.sql',
     '20261129133020_phase3_context_evidence.sql', '20261129141800_phase3_contextual_up_next.sql',
     '20261129144834_phase3_dynamic_recommendations.sql', '20261129163251_phase3_up_next_assessments.sql',
     '20261129163311_phase3_thematic_reading_paths.sql']) await db.exec(await readFile(`supabase/migrations/${file}`, 'utf8'));
@@ -81,7 +82,7 @@ function proposalFor(s, indexes, {initial = true, refs = s.evidence.filter(e=>e.
 test('historical journey joins canonical and catalogue works, evolves by review, and preserves reader decisions', async t => {
   const db = await setup(t);
   const collection = await value(db,'public.save_reading_path($1,$2)',['expeditions',[{work_key:'thunderhead',selection:'optional'}]]);
-  await observe(db,'journey-conversation');
+  const theme = await observe(db,'journey-conversation');
   const feedback = (await db.query(`insert into public.reading_feedback(user_id,book_id,session_id,sentiment,aspect,user_feedback,
     evidence_strength,confidence,generalisable) values($1,$2,$3,'Positive','Archaeological exploration',
     'The discovery and field archaeology were the part I wanted more of.','Strong','High',true) returning id`, [owner,bookId(1),sessionId])).rows[0].id;
@@ -92,6 +93,30 @@ test('historical journey joins canonical and catalogue works, evolves by review,
       ...(work.relevance && {relevance:{score:null,reason:null,evidence_refs:[]}}),themes:['Archaeological Exploration']
     }]);
   assert.equal(assessment.status,'published');
+  const recommendation = await value(db,'private.create_librarian_recommendation($1,$2,$3)',
+    [owner,'create:riptide-journey',bookId(5)]);
+  const nextWork = (await value(db,'private.claim_recommendation_work($1,$2)',[owner,8])).items
+    .find(item=>item.recommendation_id===recommendation);
+  assert.ok(nextWork.evidence_refs.includes(`feedback:${feedback}`));
+  const nextAssessment = await value(db,'private.publish_recommendation_assessment($1,$2,$3,$4,$5,$6,$7)',
+    [owner,recommendation,'assessment:journey-riptide',nextWork.version,nextWork.lease_token,nextWork.input_fingerprint,{
+      compatibility:{score:8.6,confidence:'High',reason:'The island search follows the reader’s interest in field discovery.',
+        evidence_refs:[`feedback:${feedback}`]},
+      relevance:{score:null,reason:null,evidence_refs:[]},themes:['Archaeological Exploration']
+    }]);
+  assert.equal(nextAssessment.status,'published');
+  const planner = await value(db,'private.librarian_up_next_snapshot()');
+  assert.equal(planner.current_reading[0].title,'The Codex');
+  assert.deepEqual(new Set(planner.recent_completed.map(book=>book.title)),new Set(journey.slice(0,2).map(book=>book[0])));
+  const candidate = planner.candidates.find(book=>book.book_id===bookId(5));
+  assert.equal(candidate.compatibility_source,'assessment');
+  assert.equal(candidate.match_score_10,8.6);
+  const planned = await value(db,'private.publish_librarian_up_next($1,$2,$3,$4,$5)',
+    [owner,'queue:journey-riptide',planner.revision,planner.expires_at,[{book_id:bookId(5),
+      reason:'Continue the expedition theme after The Codex.',confidence:'High',evidence_refs:[`context:${theme}`]}]]);
+  assert.equal(planned.status,'published');
+  assert.equal(planned.queue.find(book=>book.book_id===bookId(5)).ranking_details.decision_origin,'librarian');
+  assert.equal((await value(db,'private.claim_recommendation_work($1,$2)',[owner,8])).items.length,0);
   let s = await snapshot(db);
   assert.ok(s.candidate_topics.includes(topic));
   assert.ok(s.evidence.find(e=>e.ref===`feedback:${feedback}`).supports);
@@ -110,7 +135,7 @@ test('historical journey joins canonical and catalogue works, evolves by review,
   assert.equal((await publish(db,'same-topic',s,proposal)).status,'existing_path');
   const draft = await pathRead(db,id);
   assert.equal(draft.entries.length,0);
-  assert.equal(await value(db,'(select count(*)::int from public.up_next_queue)'),0);
+  assert.deepEqual(await value(db,'private.planner_queue($1)',[owner]),planned.queue);
   assert.deepEqual(draft.proposal.entries.map(({book})=>book.reading_state),['completed','completed','current','upcoming']);
   assert.equal(draft.proposal.entries[3].book.work_key,'lost-z');
   assert.equal(draft.proposal.entries[3].book.book_id,null);
@@ -172,6 +197,19 @@ test('historical journey joins canonical and catalogue works, evolves by review,
   assert.equal((await change(db,id,5,'pause')).path.state,'paused');
   assert.equal((await publish(db,'no-paused-revision',s,extra,id,6)).status,'stale');
   assert.equal((await change(db,id,6,'resume')).path.state,'accepted');
+  await db.query(`insert into public.library_entries(user_id,book_id,overall_status,ownership_status,total_pages)
+    values($1,$2,'Owned - Unread','Owned',350)`,[owner,bookId(6)]);
+  s = await snapshot(db,id);
+  const staleOnDeletion = await publish(db,'rethink-canyon',s,{
+    ...proposalFor(s,[],{initial:false}),updates:[{entry_id:path.entries[5].id,
+      reasoning:'The fossil discovery extends the fieldwork theme.',evidence_refs:[monkeyOutcome.ref]}]
+  },id,7);
+  assert.equal(staleOnDeletion.status,'proposed');
+  // Library deletion continues to work for canonical journey books and invalidates their pending reasoning.
+  assert.equal(await value(db,'public.delete_library_book($1)',[bookId(6)]),true);
+  assert.deepEqual(await change(db,id,7,'accept',staleOnDeletion.proposal_id),{status:'stale',reason:'identity_changed'});
+  assert.equal((await pathRead(db,id)).entries.length,5);
+  assert.ok((await pathRead(db,id)).entries.every(({book})=>book.book_id!==bookId(6)));
   assert.equal((await change(db,id,7,'archive')).path.state,'archived');
   assert.equal((await publish(db,'respect-archive',s,proposal)).status,'existing_path');
   const history = (await snapshot(db,id)).history;

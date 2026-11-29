@@ -1373,6 +1373,8 @@ async function init() {
     const previousUserId = store.value.session?.user?.id || null;
     const nextUserId = nextSession?.user?.id || null;
     diagnostics.event('auth_state_change', { event_name: authEvent, previous_user_equals_new: previousUserId === nextUserId, had_user: Boolean(previousUserId), has_user: Boolean(nextUserId) });
+    // Startup already rendered the signed-out form. Keep any credentials entered before the initial notification.
+    if (authEvent === 'INITIAL_SESSION' && !previousUserId && !nextUserId) return;
     const enteringSession = !store.value.session && Boolean(nextSession);
     store.value.session = nextSession;
     if (previousUserId !== nextUserId) {

@@ -21,7 +21,7 @@ alter table public.reading_path_entries
   drop constraint reading_path_entries_pkey,
   alter column work_key drop not null,
   add column id uuid not null default gen_random_uuid() primary key,
-  add column book_id uuid references public.books(id) on delete restrict,
+  add column book_id uuid references public.books(id) on delete cascade,
   add constraint reading_path_entry_identity check (num_nonnulls(work_key,book_id)=1),
   add unique(path_id,work_key),
   add unique(path_id,book_id);
@@ -471,8 +471,9 @@ begin
       end if;
       items:=private.thematic_entries(u,p.id,pending.payload->'entries');
       if items is null or exists(select 1 from jsonb_array_elements(pending.payload->'updates') x
-        join public.reading_path_entries member on member.id=(x->>'entry_id')::uuid and member.path_id=p.id
-        where private.thematic_book_facts(member.book_id,member.work_key)->'identity' is distinct from x#>'{book,identity}') then
+        left join public.reading_path_entries member on member.id=(x->>'entry_id')::uuid and member.path_id=p.id
+        where member.id is null
+          or private.thematic_book_facts(member.book_id,member.work_key)->'identity' is distinct from x#>'{book,identity}') then
         return jsonb_build_object('status','stale','reason','identity_changed');
       end if;
       insert into public.reading_path_entries(path_id,user_id,book_id,work_key,position,selection,reasoning)

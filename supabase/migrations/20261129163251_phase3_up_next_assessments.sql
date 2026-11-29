@@ -37,6 +37,14 @@ with intent as (
     end as estimated_finish_on
   from recent r join public.progress_logs pl on pl.session_id=r.id and pl.user_id=u
   where r.id=(select id from recent limit 1) and pl.logged_at>=now()-interval '21 days'
+), taste_labels as materialized (
+  select private.planner_labels(regexp_split_to_array(dimension,' / ')) labels,
+    case direction when 'Positive' then 1 when 'Negative' then -1 else 0 end weight
+  from public.taste_profile where user_id=u and confidence in ('High','Medium')
+), feedback_labels as materialized (
+  select private.planner_labels(regexp_split_to_array(aspect,' / ')) labels,
+    case sentiment when 'Positive' then 1 when 'Negative' then -1 else 0 end weight
+  from public.reading_feedback where user_id=u and generalisable=true and evidence_strength='Strong'
 ), base as (
   select le.book_id,b.title,b.fiction_nonfiction,b.primary_genre,b.themes_tags,
     private.planner_labels(b.themes_tags || array[b.primary_genre,b.fiction_nonfiction]) labels,
@@ -75,12 +83,8 @@ with intent as (
       + case when pages<=i.preferred_max_pages then 1 else 0 end
       + case when i.prefer_shorter and pages<(select total_pages from recent limit 1) then 1 else 0 end) appetite_matches,
     coalesce(base.source='Manual' or reading_priority='High' or user_interest in ('Very High','High','Want to Read','Read Soon'),false) soon,
-    coalesce((select sum(case tp.direction when 'Positive' then 1 when 'Negative' then -1 else 0 end)
-      from public.taste_profile tp where tp.user_id=u and tp.confidence in ('High','Medium')
-      and labels && private.planner_labels(regexp_split_to_array(tp.dimension,' / '))),0) taste_signal,
-    coalesce((select sum(case rf.sentiment when 'Positive' then 1 when 'Negative' then -1 else 0 end)
-      from public.reading_feedback rf where rf.user_id=u and rf.generalisable=true and rf.evidence_strength='Strong'
-      and labels && private.planner_labels(regexp_split_to_array(rf.aspect,' / '))),0) feedback_signal,
+    coalesce((select sum(tp.weight) from taste_labels tp where base.labels && tp.labels),0) taste_signal,
+    coalesce((select sum(rf.weight) from feedback_labels rf where base.labels && rf.labels),0) feedback_signal,
     case when primary_genre is not null and exists(select 1 from recent)
       and not exists(select 1 from recent where private.planner_labels(array[recent.primary_genre]) && private.planner_labels(array[base.primary_genre]))
       then case when i.change_of_pace then 2 else 1 end else 0 end contrast,
