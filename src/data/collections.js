@@ -12,7 +12,7 @@ async function rows(client,table,columns='*') {
   }
 }
 
-export async function loadCollectionData(client=supabase) {
+async function loadCatalogue(client) {
   let base;
   try {
     const [books,series,bookSeries] = await Promise.all([
@@ -41,6 +41,45 @@ export async function loadCollectionData(client=supabase) {
   }
 }
 
+export async function readThematicPaths(pathId=null,client=supabase) {
+  const {data,error}=await client.rpc('read_thematic_paths',pathId?{p_path:pathId}:{},{get:true});
+  if(['42883','PGRST202'].includes(error?.code)) return null;
+  if(error) throw error;
+  return pathId || Array.isArray(data) ? data : null;
+}
+
+export async function loadCollectionData(client=supabase) {
+  const [catalogue,journeys]=await Promise.all([
+    loadCatalogue(client),
+    readThematicPaths(null,client).then(thematicPaths=>({thematicPaths})).catch(()=>({thematicPathsError:true}))
+  ]);
+  return {...catalogue,...journeys};
+}
+
+export async function changeThematicPath(path,action,changes={},client=supabase) {
+  const {data,error}=await client.rpc('change_thematic_path',{
+    p_path:path.id,p_expected_revision:path.revision,p_action:action,
+    p_proposal:['accept','decline'].includes(action)?path.proposal?.id:null,p_changes:changes
+  });
+  if(error) throw error;
+  return data;
+}
+
+async function insertCanonicalWishlist(bookId,userId,client,source='collection-catalogue') {
+  // Keep ownership, reading status and selected edition if another action won the race.
+  const {data,error}=await client.from('library_entries').upsert({user_id:userId,book_id:bookId,overall_status:'Wishlist',ownership_status:'Not Owned',source},{onConflict:'book_id',ignoreDuplicates:true}).select('book_id');
+  if(error) throw error;
+  return {book_id:bookId,already_in_library:!data?.length};
+}
+
+export async function addThematicBookToWishlist(book,client=supabase) {
+  if(book.work_key) return addCatalogueToWishlist({...book,key:book.work_key},client);
+  const {data:{user},error}=await client.auth.getUser();
+  if(error) throw error;
+  if(!user) throw new Error('Sign in to add a book to your Library.');
+  return insertCanonicalWishlist(book.book_id,user.id,client,'thematic-path');
+}
+
 const pendingAdds=new Map();
 export async function addCatalogueToWishlist(work,client=supabase,search=null) {
   const {data:{user},error:authError}=await client.auth.getUser();
@@ -57,13 +96,7 @@ export async function addCatalogueToWishlist(work,client=supabase,search=null) {
     if(matches.length>1) throw new Error('This title has multiple catalogue records. Choose the correct book through Add book.');
     const canonical=resolveWork({...work,book_id:null},books);
     if(work.book_id&&canonical?.id!==work.book_id) throw new Error('This catalogue identity has changed. Refresh the collection before adding it.');
-    if(canonical) {
-      // ON CONFLICT DO NOTHING is intentional: a second click/tab must never
-      // reset an Owned/Read/Paused/Wishlist entry or modify a selected edition.
-      const {data,error}=await client.from('library_entries').upsert({user_id:user.id,book_id:canonical.id,overall_status:'Wishlist',ownership_status:'Not Owned',source:'collection-catalogue'},{onConflict:'book_id',ignoreDuplicates:true}).select('book_id');
-      if(error) throw error;
-      return {book_id:canonical.id,already_in_library:!data?.length};
-    }
+    if(canonical) return insertCanonicalWishlist(canonical.id,user.id,client);
     let payload=work.add_payload;
     if(!payload || ![payload.isbn13,payload.isbn10].some(isValidIsbn)) {
       const lookup=search || (await import('./library.js')).searchBooks;

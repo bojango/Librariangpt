@@ -48,9 +48,12 @@ export function upNextMetadata(item, { detailed = false } = {}) {
   if (item.decision_origin !== 'librarian' && item.ai_score != null && Number.isFinite(fit)) {
     facts.push(datum('fit', detailed ? `Next Fit ${fit.toFixed(1)}/10` : `${fit.toFixed(1)}/10`, 'Next Fit'));
   }
-  const compatibility = Number(item.match_score_10);
-  if (detailed && item.match_score_10 != null && Number.isFinite(compatibility)) {
-    facts.push(datum('fit', `Match ${compatibility.toFixed(1)}/10`, 'Long-term compatibility'));
+  const compatibility = item.compatibility_source ? item.compatibility_score : item.match_score_10;
+  if (detailed && compatibility != null && Number.isFinite(Number(compatibility))) {
+    const label = item.compatibility_source === 'legacy' ? 'Earlier match' : 'Match';
+    facts.push(datum('fit', `${label} ${Number(compatibility).toFixed(1)}/10`, 'Long-term compatibility'));
+  } else if (detailed && item.compatibility_source === 'assessment_unknown') {
+    facts.push(datum('fit', 'Compatibility unknown', 'Long-term compatibility'));
   }
   const rating = Number(item.public_rating_5);
   if (item.public_rating_5 != null && Number.isFinite(rating) && rating > 0) {

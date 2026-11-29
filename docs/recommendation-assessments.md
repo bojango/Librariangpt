@@ -1,6 +1,6 @@
 # Dynamic recommendation assessments
 
-Phase 3C uses the existing recommendation ID and lifecycle. The recommendation row retains its legacy forecast, interest, status, dismissal, Wishlist action, outcome and learning fields. The recommendation shelf reads the current committed assessment. Up Next retains its own compatibility inputs, queue ordering and manual decisions. [Phase 3 architecture](phase-3-librarian-intelligence.md) · [Migration](../supabase/migrations/20261129144834_phase3_dynamic_recommendations.sql)
+Phase 3C uses the existing recommendation ID and lifecycle. The recommendation row retains its earlier forecast, interest, status, dismissal, Wishlist action, outcome and learning fields. The recommendation shelf reads the current committed assessment. Up Next consumes current compatibility at its next eligible plan and maintains its own queue order and manual decisions. Recommendation relevance controls timing on the recommendation shelf. [Phase 3 architecture](phase-3-librarian-intelligence.md) · [Assessment migration](../supabase/migrations/20261129144834_phase3_dynamic_recommendations.sql) · [Up Next integration](../supabase/migrations/20261129163251_phase3_up_next_assessments.sql)
 
 ## Prediction and outcome history
 
@@ -70,4 +70,4 @@ Apply 3A, 3B and 3C in order on an approved staging target after checking baseli
 
 Migration captures the legacy baseline without queueing a catalogue sweep. An initial conversational pass can request reviews for a small set of visible or near-term candidates with timely evidence. Subsequent signals and due context reviews drive the normal work queue.
 
-Phase 3D can use the current assessment's themes and the session-linked outcome as optional path proposal evidence. Cite the assessment ID and reading-session ID at the point of use. Keep canonical works, official collection membership and user-accepted path order under the existing path contract. An assessment update can inform a proposed path revision. [Phase 3D handoff](phase-3-librarian-intelligence.md#phase-3d-handoff-thematic-reading-paths)
+The thematic snapshot includes applicable assessments and session-linked outcomes. Cite `assessment:<id>` or `session:<id>` where a result supports a book or an update to its reasoning. Sustained interest still needs independent reader evidence. [Thematic reading path connector handoff](thematic-reading-paths.md)

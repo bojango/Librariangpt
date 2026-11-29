@@ -390,3 +390,80 @@ test('connector registration is idempotent and owner reads cannot write assessme
   assert.equal(await value(db, '(select count(*) from public.recommendation_assessments)'), 0);
   assert.deepEqual(await shelf(db), []);
 });
+
+test('3B consumes 3C compatibility without invalidating a committed queue or using recommendation relevance', async t => {
+  const db = await setup(t);
+  await db.exec(await readFile('supabase/migrations/20261129163251_phase3_up_next_assessments.sql','utf8'));
+  const snapshot = () => value(db,'private.librarian_up_next_snapshot()');
+  const queue = () => value(db,'private.planner_queue($1)',[owner]);
+  const refresh = (force = false) => value(db,"public.refresh_up_next('library_snapshot',$1)",[force]);
+  const candidate = (s, id) => s.candidates.find(book=>book.book_id===id);
+  const publishPlan = (key,s,choices) => value(db,'private.publish_librarian_up_next($1,$2,$3,$4,$5)',
+    [owner,key,s.revision,s.expires_at,choices]);
+
+  await db.query(`insert into public.library_entries(user_id,book_id,overall_status,ownership_status,total_pages)
+    select $1,id,'Owned - Unread','Owned',350 from unnest($2::uuid[]) id`,[owner,[codex,sf]]);
+  await db.query("update public.books set primary_genre='Adventure',themes_tags=array['Archaeological Exploration'] where id=$1",[sf]);
+  assert.equal(candidate(await snapshot(),codex).compatibility_source,'legacy');
+  assert.equal(candidate(await snapshot(),thunderhead).compatibility_source,'unknown');
+  await refresh(true);
+  assert.ok((await queue()).find(q=>q.book_id===sf).position < (await queue()).find(q=>q.book_id===codex).position);
+
+  const codexId = await rec(db,codex);
+  const beforePrediction = await value(db,'(select to_jsonb(r) from public.recommendations r where id=$1)',[codexId]);
+  await request(db,codexId,true,false,['archaeological-exploration']);
+  let item = (await claim(db)).items.find(x=>x.recommendation_id===codexId);
+  const beforeAssessment = await queue();
+  let s = await snapshot();
+  assert.equal((await publish(db,'publish:up-next-compatible',item,assessment(item,{score:9.9}))).status,'published');
+  const after = await snapshot();
+  assert.equal(candidate(after,codex).match_score_10,9.9);
+  assert.equal(candidate(after,codex).compatibility_source,'assessment');
+  assert.notEqual(after.revision,s.revision);
+  assert.equal((await refresh()).refreshed,false);
+  assert.deepEqual(await queue(),beforeAssessment);
+  await refresh(true);
+  assert.ok((await queue()).find(q=>q.book_id===codex).position < (await queue()).find(q=>q.book_id===sf).position);
+
+  await start(db,thunderhead);
+  const reading = await session(db,thunderhead);
+  const named = await value(db,'private.record_up_next_intent($1,$2,$3,$4)',[owner,reading,'transition:integration',{
+    desired_book_ids:[codex],confidence:'High'
+  }]);
+  assert.equal(named.state,'active');
+  const theme = await context(db,'context:integration-theme',{kind:'thematic_interest',topic_key:'archaeological-exploration'});
+  const pin = (await queue()).find(q=>q.book_id===monkeyGod);
+  await value(db,'public.up_next_set_locked($1,true)',[pin.id]);
+  s = await snapshot();
+  const choices = [{book_id:sf,reason:'The expedition theme continues into another tradition.',confidence:'High',evidence_refs:[`context:${theme}`]}];
+  const committed = await publishPlan('plan:compatibility-integrated',s,choices);
+  assert.equal(committed.status,'published');
+
+  // Relevance can publish alongside compatibility, then change on its own.
+  await db.query("update public.books set synopsis='A materially revised source synopsis.' where id=$1",[codex]);
+  await request(db,codexId,true,true);
+  item = (await claim(db)).items.find(x=>x.recommendation_id===codexId);
+  s = await snapshot();
+  assert.equal((await publish(db,'publish:up-next-unknown',item,assessment(item,{score:null,relevance:null}))).status,'published');
+  assert.equal(candidate(await snapshot(),codex).compatibility_source,'assessment_unknown');
+  assert.equal(candidate(await snapshot(),codex).match_score_10,null);
+  assert.equal((await publishPlan('plan:old-fit-snapshot',s,choices)).status,'stale');
+  await refresh(true);
+  let ordered = await queue();
+  assert.equal(ordered.find(q=>q.book_id===monkeyGod).position,pin.position);
+  assert.equal(ordered.find(q=>q.book_id===monkeyGod).id,pin.id);
+  assert.equal(ordered.find(q=>q.book_id===codex).ranking_details.decision_origin,'intent');
+  assert.equal(ordered.find(q=>q.book_id===sf).ranking_details.decision_origin,'librarian');
+  assert.equal(await value(db,'(select count(*)::int from private.recommendation_work where recommendation_id=$1 and pending_since is not null)',[codexId]),0);
+  const appetite = await context(db,'context:integration-relevance');
+  item = (await claim(db)).items.find(x=>x.recommendation_id===codexId);
+  assert.equal(item.compatibility,false);
+  s = await snapshot();
+  assert.equal((await publish(db,'publish:relevance-only',item,assessment(item,{relevance:9,relevanceRefs:[`context:${appetite}`]}))).status,'published');
+  assert.deepEqual((await snapshot()).candidates,s.candidates);
+  assert.deepEqual(await queue(),ordered);
+  assert.deepEqual(await value(db,'(select to_jsonb(r) from public.recommendations r where id=$1)',[codexId]),beforePrediction);
+  await db.exec('set role authenticated');
+  const shown = (await db.query('select compatibility_source,compatibility_score from public.v_up_next_contextual where id=$1',[codex])).rows[0];
+  assert.deepEqual(shown,{compatibility_source:'assessment_unknown',compatibility_score:null});
+});

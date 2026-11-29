@@ -5,6 +5,7 @@ export function parseRoute(hash = location.hash) {
   const [name, bookId] = path.split('/');
   if (name === 'reading-session' && bookId && ['finish','active','choose'].includes(path.split('/')[2])) return { name: `reading-session-${path.split('/')[2]}`, sessionId: decodeURIComponent(bookId), bookId: null };
   if (name === 'book' && bookId) return { name: 'book', bookId: decodeURIComponent(bookId) };
+  if (name === 'journey' && bookId) return { name: 'journey', pathId: decodeURIComponent(bookId), bookId: null };
   if (name === 'collection' && bookId) {
     const [key, query] = bookId.split('?');
     const collectionFilter = new URLSearchParams(query || '').get('series');
@@ -16,6 +17,7 @@ export function parseRoute(hash = location.hash) {
 }
 
 export function routeHash(route) {
+  if (route.name === 'journey') return `#/journey/${encodeURIComponent(route.pathId)}`;
   if (route.name === 'collection') return `#/collection/${encodeURIComponent(route.collectionKey)}${route.collectionFilter ? `?series=${encodeURIComponent(route.collectionFilter)}` : ''}`;
   if (route.name.startsWith('reading-session-')) return `#/reading-session/${encodeURIComponent(route.sessionId)}/${route.name.replace('reading-session-', '')}`;
   return route.name === 'book' ? `#/book/${encodeURIComponent(route.bookId)}` : `#/${route.name}`;

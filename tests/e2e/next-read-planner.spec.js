@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 const project = 'fbbpovieqfsjunmqtxvf';
 const api = `https://${project}.supabase.co`;
 
-async function plannerApp(page, { refreshFails = false, theme = 'reading-room', hash = '/#/home', recommendations = [] } = {}) {
+async function plannerApp(page, { refreshFails = false, theme = 'reading-room', hash = '/#/home', recommendations = [], journey = null } = {}) {
   const user = { id: '10000000-0000-0000-0000-000000000001', aud: 'authenticated', role: 'authenticated', email: 'planner@example.test' };
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const token = `${encode({ alg: 'HS256' })}.${encode({ sub: user.id, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })}.fixture`;
@@ -56,6 +56,15 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
       return json(captured);
     }
     if (path.endsWith('/v_ai_recommendations')) return json(activeRecommendations);
+    if (path.endsWith('/library_entries') && journey && route.request().method() === 'POST') {
+      const {book_id} = route.request().postDataJSON();
+      const entry = [...journey.entries,...(journey.proposal?.entries || [])].find(item => item.book.book_id === book_id);
+      entry.book.overall_status = 'Wishlist';
+      entry.book.ownership_status = 'Not Owned';
+      books.push({ id:book_id,title:entry.book.title,authors:entry.book.authors,overall_status:'Wishlist',ownership_status:'Not Owned' });
+      calls.push({ name:'explicit_wishlist',args:{book_id} });
+      return json([{book_id}]);
+    }
     if (path.endsWith('/v_library')) {
       const id = url.searchParams.get('id')?.slice(3);
       calls.push({ name: id ? 'book_read' : 'library_read' });
@@ -70,8 +79,32 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
     }
     if (path.includes('/rpc/')) {
       const name = path.split('/').at(-1);
-      const args = route.request().postDataJSON();
+      const args = route.request().method() === 'GET' ? Object.fromEntries(url.searchParams) : route.request().postDataJSON();
       calls.push({ name, args });
+      if (name === 'read_thematic_paths') {
+        if (!journey) return json({ code:'PGRST202' },404);
+        if (args.p_path) return json(args.p_path === journey.id ? journey : null);
+        const { entries,proposal,...summary } = journey;
+        return json([{...summary,pending_id:proposal?.id || null}]);
+      }
+      if (name === 'change_thematic_path' && journey) {
+        if (args.p_expected_revision !== journey.revision) return json({status:'stale'});
+        if (args.p_action === 'accept') {
+          if (args.p_proposal !== journey.proposal?.id) return json({status:'stale'});
+          journey.entries.push(...journey.proposal.entries);
+          journey.progress.total = journey.entries.length;
+          journey.proposal = null;
+          journey.pending_id = null;
+        }
+        if (args.p_action === 'edit') {
+          journey.title = args.p_changes.title;
+          journey.description = args.p_changes.description;
+        }
+        if (args.p_action === 'pause' || args.p_action === 'resume') journey.state = args.p_action === 'pause' ? 'paused' : 'accepted';
+        if (args.p_action === 'archive') journey.state = 'archived';
+        journey.revision += 1;
+        return json({status:'applied',path:journey});
+      }
       if (name === 'refresh_up_next' && refreshFails) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Planner temporarily unavailable' }) });
       if (name === 'recommendation_add_to_wishlist') {
         activeRecommendations = activeRecommendations.filter(item => item.recommendation_id !== args.p_recommendation_id);
@@ -143,6 +176,77 @@ test('Home explains the committed origins and separates suggestion timing from c
   await expect(detail.locator('time')).toHaveAttribute('datetime', '2026-11-24T10:00:00.000Z');
   await expect(detail.getByTitle('Long-term compatibility')).toHaveText('Match 8.7/10');
   await expect(detail.getByTitle('Next Fit')).toHaveCount(0);
+});
+
+test('thematic journey reviews additions and uses explicit Library and Up Next actions', async ({page},testInfo) => {
+  const title = 'Lost Worlds & Forgotten Civilisations';
+  const id = '40000000-0000-0000-0000-000000000001';
+  const bookId = number => `20000000-0000-0000-0000-${String(number).padStart(12,'0')}`;
+  const entry = (number,title,authors,kind,reading,status,ownership,reasoning) => ({
+    id:`entry-${number}`,selection:'recommended',reasoning,
+    book:{book_id:bookId(number),title,authors,fiction_nonfiction:kind,reading_state:reading,
+      completed:reading==='completed',overall_status:status,ownership_status:ownership,available_on:null}
+  });
+  const journey = {
+    id,title,description:'Expeditions in fiction and history.',origin_reason:'Your reading feedback kept returning to field archaeology.',
+    state:'accepted',revision:1,progress:{read:2,total:4},
+    entries:[
+      entry(1,'Thunderhead','Douglas Preston, Lincoln Child','Fiction','completed','Read','Owned','An expedition in search of a lost settlement.'),
+      entry(2,'The Lost City of the Monkey God','Douglas Preston','Nonfiction','completed','Read','Owned','An account of the Honduran rainforest survey.'),
+      entry(3,'The Codex','Douglas Preston','Fiction','current','Currently Reading','Owned','A fictional expedition through the same landscape.'),
+      entry(11,'The Lost City of Z','David Grann','Nonfiction','upcoming',null,null,'An account of a different search for a lost city.')
+    ],
+    proposal:{id:'40000000-0000-0000-0000-000000000002',reason:'The field discoveries you enjoyed extend into these two books.',entries:[
+      entry(9,'Riptide','Douglas Preston, Lincoln Child','Fiction','upcoming','Wishlist','On Order','An island excavation for a buried treasure.'),
+      entry(10,'Tyrannosaur Canyon','Douglas Preston','Fiction','upcoming','Owned - Unread','Owned','A field discovery broadens the journey into palaeontology.')
+    ]}
+  };
+  const theme = testInfo.project.name === 'iphone' ? 'terminal' : 'reading-room';
+  const {calls} = await plannerApp(page,{journey,theme});
+  await expect(page.locator('.home-journey-link')).toHaveCount(1);
+  await page.getByRole('link',{name:title}).click();
+  await expect(page.getByRole('heading',{name:title,level:1})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Why the Librarian created it'})).toBeVisible();
+  await expect(page.getByText('2 of 4 read')).toBeVisible();
+  const books = page.getByRole('listitem').filter({has:page.getByRole('heading',{level:3})});
+  await expect(books.filter({hasText:'Thunderhead'})).toContainText('Completed');
+  await expect(books.filter({hasText:'The Codex'})).toContainText('Currently reading');
+  await expect(books.filter({hasText:'The Lost City of Z'})).toContainText('David Grann · Nonfiction');
+  await expect(books.filter({hasText:'Riptide'})).toContainText('Arrival date unknown');
+  if (theme === 'terminal') {
+    await expect(page.getByRole('heading',{name:title,level:1})).toHaveCSS('color','rgb(241, 238, 229)');
+    await expect(page.getByRole('button',{name:'Add Riptide to Up Next'})).toHaveCSS('color','rgb(241, 238, 229)');
+  } else {
+    const heading = await page.getByRole('heading',{name:title,level:1}).boundingBox();
+    const nav = await page.getByRole('navigation',{name:'Main navigation'}).boundingBox();
+    expect(heading.y).toBeGreaterThanOrEqual(nav.y + nav.height);
+  }
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:testInfo.outputPath('thematic-journey.png'),fullPage:true});
+  await page.getByRole('button',{name:'Accept additions'}).click();
+  await expect(page.getByRole('heading',{name:'Proposed additions'})).toHaveCount(0);
+  await expect(page.getByText('2 of 6 read')).toBeVisible();
+  expect(calls.find(call=>call.name==='change_thematic_path').args).toMatchObject({p_expected_revision:1,p_action:'accept',p_proposal:'40000000-0000-0000-0000-000000000002'});
+  expect(calls.some(call=>['edit_up_next','explicit_wishlist'].includes(call.name))).toBe(false);
+
+  await page.getByRole('button',{name:'Add The Lost City of Z to Wishlist'}).click();
+  await expect(books.filter({hasText:'The Lost City of Z'}).locator('.status-pill').filter({hasText:/^Wishlist$/})).toBeVisible();
+  await page.getByRole('button',{name:'Add Tyrannosaur Canyon to Up Next'}).click();
+  await expect(books.filter({hasText:'Tyrannosaur Canyon'})).toContainText('In Up Next');
+  expect(calls.some(call=>call.name==='explicit_wishlist'&&call.args.book_id===bookId(11))).toBe(true);
+  expect(calls.some(call=>call.name==='edit_up_next'&&call.args.p_action==='add_first'&&call.args.p_args.book_id===bookId(10))).toBe(true);
+
+  await page.getByText('Edit journey',{exact:true}).click();
+  await page.getByRole('textbox',{name:'Description'}).fill('Field expeditions in fiction and nonfiction.');
+  await page.getByRole('button',{name:'Save details'}).click();
+  await expect(page.locator('.journey-detail header').getByText('Field expeditions in fiction and nonfiction.',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Pause journey'}).click();
+  await expect(page.getByRole('button',{name:'Resume journey'})).toBeVisible();
+  await page.getByRole('link',{name:'← Collections',exact:true}).click();
+  const section = page.getByRole('region',{name:'Thematic reading paths'});
+  await expect(section.getByRole('link',{name:title})).toBeVisible();
+  await expect(section.getByText('Paused')).toBeVisible();
+  await expect(page.getByRole('region',{name:'Official collections and series'})).toBeVisible();
 });
 
 test('a failed Read now action can be retried from the same Up Next card', async ({ page }) => {

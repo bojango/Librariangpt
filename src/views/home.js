@@ -1,4 +1,5 @@
 import { chrome } from '../ui/chrome.js';
+import { homeJourneyLink } from './thematic-paths.js';
 import { cover, esc, progressPct, progressText, readingAgeText } from '../ui/format.js';
 import { currentTitlePresentation } from '../utils/text.js';
 import { uiCopyHtml } from '../ui/copy.js';
@@ -92,5 +93,5 @@ export function homeView(state) {
   const onOrder = state.books.filter(book => book.ownership_status === 'On Order').slice(0, 12);
   const wishlist = state.books.filter(book => book.overall_status === 'Wishlist' && book.ownership_status !== 'On Order').slice(0, 12);
   const recent = state.books.filter(book => book.overall_status === 'Read').sort((a, b) => new Date(b.completed_at || 0) - new Date(a.completed_at || 0)).slice(0, 12);
-  return chrome(`${currentReading(state)}${upNext(state)}${recommendations(state)}${onOrder.length ? shelf('On order', onOrder) : ''}${shelf('Owned & unread', unread, 'library')}${shelf('Wishlist', wishlist, 'wishlist')}${shelf('Recently finished', recent, 'library')}`, 'home');
+  return chrome(`${currentReading(state)}${upNext(state)}${homeJourneyLink(state.collectionData?.thematicPaths)}${recommendations(state)}${onOrder.length ? shelf('On order', onOrder) : ''}${shelf('Owned & unread', unread, 'library')}${shelf('Wishlist', wishlist, 'wishlist')}${shelf('Recently finished', recent, 'library')}`, 'home');
 }
