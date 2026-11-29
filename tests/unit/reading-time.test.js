@@ -8,6 +8,7 @@ const now = new Date(2026, 9, 5, 12);
 
 test('book totals use completed reading sessions for that book and the existing days denominator', () => {
   const rows = [
+    session(local(2025, 10, 1, 10), local(2025, 10, 1, 11)),
     session(local(2026, 10, 1, 10), local(2026, 10, 1, 11)),
     session(local(2026, 10, 1, 14), local(2026, 10, 1, 14, 30)),
     session(local(2026, 10, 2, 10), local(2026, 10, 2, 12)),
@@ -16,10 +17,10 @@ test('book totals use completed reading sessions for that book and the existing 
     session(local(2026, 10, 2, 10), local(2026, 10, 2, 18), { book_id: 'other' })
   ];
   const result = bookReadingTime(rows, { id: 'book-1', started_at: '2026-10-01', completed_at: '2026-10-05' }, now);
-  assert.deepEqual(result, { totalSeconds: 12600, perDaySeconds: 3150 });
-  assert.equal(durationHms(result.totalSeconds), '03:30:00');
+  assert.deepEqual(result, { totalSeconds: 16200, perDaySeconds: 3150 });
+  assert.equal(durationHms(result.totalSeconds), '04:30:00');
   assert.equal(durationHms(result.perDaySeconds), '00:52:30');
-  assert.equal(bookReadingTime(rows, { id: 'book-1', started_at: '2026-10-05' }, now).perDaySeconds, 12600);
+  assert.equal(bookReadingTime(rows, { id: 'book-1', started_at: '2026-10-05' }, now).perDaySeconds, 0);
   assert.equal(bookReadingTime(rows, { id: 'book-1' }, now).perDaySeconds, 0);
 });
 

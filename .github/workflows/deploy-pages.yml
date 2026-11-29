@@ -41,11 +41,17 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
+      - name: Stage public site files
+        run: |
+          mkdir -p _site/src/styles
+          cp -a index.html manifest.webmanifest sw.js supabase-config.js .nojekyll assets icons dist widgets _site/
+          cp src/styles/app.css _site/src/styles/
+
       - name: Upload site
         uses: actions/upload-pages-artifact@v3
         id: pages_artifact
         with:
-          path: .
+          path: _site
 
       - name: Wait for Pages artifact
         shell: bash

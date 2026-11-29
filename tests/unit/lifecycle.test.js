@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { detailFingerprint, routeKey, sameRoute, snapshotFingerprint } from '../../src/lifecycle.js';
 
 test('distinguishes route identity from same-route data refreshes', () => {
@@ -23,4 +24,9 @@ test('detail comparison detects edition mutations without changing route identit
   const before = { book: { id: '1', current_edition_id: 'old' }, editions: [] };
   const after = { book: { id: '1', current_edition_id: 'new' }, editions: [] };
   assert.notEqual(detailFingerprint(before), detailFingerprint(after));
+});
+
+test('auth notifications schedule bootstrap outside the SDK callback', async () => {
+  const app = await readFile('src/app.js', 'utf8');
+  assert.match(app, /supabase\.auth\.onAuthStateChange\(\(authEvent, nextSession\) => \{[\s\S]*?window\.setTimeout\(\(\) => void handleAuthStateChange\(authEvent, nextSession\), 0\);\s*\}\);/);
 });

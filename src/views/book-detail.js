@@ -1,6 +1,7 @@
 import { chrome } from '../ui/chrome.js';
 import { bookStatusPills, cover as baseCover, esc, estimatedWordCount, fmtDate, pagesPerDay, progressPct, progressText, readingDayCount } from '../ui/format.js';
-import { selectGoodreadsRating } from '../utils/metadata.js';
+import { formatMetadataLanguage, formatPublicationPlace, selectGoodreadsRating } from '../utils/metadata.js';
+import { positivePageCount, recordedReadingPageCount } from '../utils/reading-pages.js';
 import { relatedBooksMarkup } from '../features/related-books.js';
 import { librarianNoteMarkup } from './librarian-note.js';
 import { awardsSection } from '../features/accolades.js';
@@ -83,17 +84,19 @@ function quotesSection(detail) {
 
 function exactCopy(book) {
   if (book.ownership_status !== 'Owned') return '';
-  const pages = book.edition_page_count || book.total_pages;
+  const pages = positivePageCount(book.edition_page_count);
   return `<section class="exact-copy-card" data-detail-slot="exact-copy"><div class="exact-copy-head"><div><span class="exact-copy-eyebrow">Your physical copy</span><strong>${book.exact_copy_verified ? 'Exact edition verified' : 'Edition not yet verified'}</strong></div><span class="copy-state ${book.exact_copy_verified ? 'ok' : 'warn'}">${book.exact_copy_verified ? 'Verified' : 'Check'}</span></div><div class="copy-facts"><div><span>ISBN</span><strong>${esc(book.isbn13 || book.isbn10 || 'Not recorded')}</strong></div><div><span>Pages</span><strong>${pages ? esc(pages) : 'Not recorded'}${book.page_count_verified ? ' · verified' : ' · not verified'}</strong></div><div><span>Cover</span><strong>${book.cover_verified ? (book.cover_uploaded_by_user ? 'Your photo · verified' : 'Verified') : 'Needs confirmation'}</strong></div></div><div class="copy-actions">${book.exact_copy_verified ? '' : `<button class="btn btn-primary" type="button" data-copy-verify>Verify this as my copy</button>`}${pages && !book.page_count_verified ? `<button class="btn" type="button" data-copy-confirm-pages>Confirm ${esc(pages)} pages</button>` : ''}<button class="btn" type="button" data-copy-photo>${book.cover_verified ? 'Replace cover photo' : 'Upload cover photo'}</button></div><p class="copy-help">For owned books, ISBN identifies the copy. Page count and cover are tracked separately so a bad catalogue record cannot silently corrupt reading progress.</p></section>`;
 }
 
 function metadataRows(book) {
-  const rows = [['ISBN', book.isbn13 || book.isbn10], ['Publisher', [book.publisher, book.imprint].filter(Boolean).join(' · ')], ['Edition', [book.edition_year, book.edition_format].filter(Boolean).join(' · ')], ['Edition statement', book.edition_statement], ['Printing / impression', book.printing_impression], ['Original publication', book.original_publication_year], ['Language', book.language], ['Country', book.country], ['Series', book.series ? `${book.series}${book.series_order ? ` #${book.series_order}` : ''}` : null], ['Signed', book.signed === true ? 'Yes' : book.signed === false ? 'No' : null], ['Condition', book.condition]].filter(([, value]) => value !== null && value !== undefined && String(value).trim());
+  const rows = [['ISBN', book.isbn13 || book.isbn10], ['Publisher', [book.publisher, book.imprint].filter(Boolean).join(' · ')], ['Edition', [book.edition_year, book.edition_format].filter(Boolean).join(' · ')], ['Edition statement', book.edition_statement], ['Printing / impression', book.printing_impression], ['Original publication', book.original_publication_year], ['Language', formatMetadataLanguage(book.language)], ['Publication place', formatPublicationPlace(book.country)], ['Series', book.series ? `${book.series}${book.series_order ? ` #${book.series_order}` : ''}` : null], ['Signed', book.signed === true ? 'Yes' : book.signed === false ? 'No' : null], ['Condition', book.condition]].filter(([, value]) => value !== null && value !== undefined && String(value).trim());
   return rows.map(([key, value]) => `<div class="metadata-row"><span>${esc(key)}</span><strong>${esc(value)}</strong></div>`).join('');
 }
 
 function technicalMetadataRows(book) {
-  const rows = [['Dimensions', book.physical_dimensions], ['Metadata source', book.edition_metadata_source], ['Printer code / number line', book.number_line]].filter(([, value]) => value !== null && value !== undefined && String(value).trim());
+  const editionSources = { edition_browser_v7_ol: 'Open Library', edition_browser_v7_google: 'Google Books' };
+  const source = Object.hasOwn(editionSources, book.edition_metadata_source) ? editionSources[book.edition_metadata_source] : book.edition_metadata_source;
+  const rows = [['Dimensions', book.physical_dimensions], ['Metadata source', source], ['Printer code / number line', book.number_line]].filter(([, value]) => value !== null && value !== undefined && String(value).trim());
   return rows.map(([key, value]) => `<div class="metadata-row"><span>${esc(key)}</span><strong>${esc(value)}</strong></div>`).join('');
 }
 
@@ -103,8 +106,13 @@ function metadata(detail) {
 }
 
 function visibleMetadata(book) {
-  const pages = book.edition_page_count || book.total_pages;
-  return `<section class="visible-metadata"><h2>Book details</h2><div class="visible-metadata-list">${`<div class="metadata-row"><span>Pages</span><strong>${pages ? esc(pages) : 'Not recorded'}</strong></div>`}${metadataRows(book)}</div></section>`;
+  const readingPages = recordedReadingPageCount(book);
+  const editionPages = positivePageCount(book.edition_page_count);
+  const row = (label, value) => `<div class="metadata-row"><span>${label}</span><strong>${value}</strong></div>`;
+  const editionRow = editionPages && editionPages !== readingPages
+    ? row(book.page_count_verified ? 'Edition pages (verified)' : 'Edition pages (unverified)', editionPages.toLocaleString('en-GB'))
+    : '';
+  return `<section class="visible-metadata"><h2>Book details</h2><div class="visible-metadata-list">${row('Reading pages', readingPages?.toLocaleString('en-GB') ?? 'Not recorded')}${editionRow}${metadataRows(book)}</div></section>`;
 }
 
 function readingStats(book, sessions) {
@@ -113,9 +121,10 @@ function readingStats(book, sessions) {
   const days = readingDayCount(book.started_at, book.completed_at);
   const perDay = pagesPerDay(book);
   const words = estimatedWordCount(book);
+  const length = recordedReadingPageCount(book);
   const dateFinished = book.completed_at ? fmtDate(book.completed_at) : 'Not recorded';
   const value = (n, suffix = '') => n == null ? 'Not recorded' : `${Number.isInteger(n) ? n : n.toFixed(1)}${suffix}`;
-  return `<section class="reading-stats"><h2>Reading stats</h2><div class="reading-stats-grid"><div><small>Started</small><strong>${fmtDate(book.started_at)}</strong></div><div><small>Finished</small><strong>${dateFinished}</strong></div><div><small>Days reading</small><strong>${days == null ? 'Not recorded' : days}</strong></div><div><small>Pages / day</small><strong>${value(perDay)}</strong></div><div><small>Time reading</small><strong>${timeValue(time.totalSeconds)}</strong></div><div><small>Time / day</small><strong>${timeValue(time.perDaySeconds)}</strong></div><div><small>Length</small><strong>${book.total_pages ? `${Number(book.total_pages).toLocaleString('en-GB')} pages` : 'Not recorded'}</strong></div><div><small>Est. word count</small><strong>${words == null ? 'Not recorded' : `≈${words.toLocaleString('en-GB')} words`}</strong></div></div></section>`;
+  return `<section class="reading-stats"><h2>Reading stats</h2><div class="reading-stats-grid"><div><small>Started</small><strong>${fmtDate(book.started_at)}</strong></div><div><small>Finished</small><strong>${dateFinished}</strong></div><div><small>Days reading</small><strong>${days == null ? 'Not recorded' : days}</strong></div><div><small>Pages / day</small><strong>${value(perDay)}</strong></div><div><small>Time reading</small><strong>${timeValue(time.totalSeconds)}</strong></div><div><small>Time / day</small><strong>${timeValue(time.perDaySeconds)}</strong></div><div><small>Length</small><strong>${length ? `${length.toLocaleString('en-GB')} pages` : 'Not recorded'}</strong></div><div><small>Est. word count</small><strong>${words == null ? 'Not recorded' : `≈${words.toLocaleString('en-GB')} words`}</strong></div></div></section>`;
 }
 
 export function bookDetailView(state) {

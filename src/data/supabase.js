@@ -12,7 +12,10 @@ async function dedupedFetch(input, init = {}) {
   const auth = request.headers.get('authorization') || '';
   const key = `${request.method}:${request.url}:${auth}`;
   if (!pendingGets.has(key)) {
-    pendingGets.set(key, nativeFetch(request).finally(() => pendingGets.delete(key)));
+    const pending = nativeFetch(request).finally(() => {
+      if (pendingGets.get(key) === pending) pendingGets.delete(key);
+    });
+    pendingGets.set(key, pending);
   }
   return (await pendingGets.get(key)).clone();
 }

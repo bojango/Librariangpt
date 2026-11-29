@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 
 const workerSource = await readFile('sw.js', 'utf8');
 const currentShell = `reading-room-shell-v${workerSource.match(/const GENERATION = '([^']+)'/)[1]}`;
+const currentCovers = workerSource.match(/const COVERS = '([^']+)'/)[1];
 
 function createHarness(initialNetwork) {
   const listeners = {};
@@ -110,14 +111,14 @@ test('award cache lifecycle is independent of shell releases and removes only ob
   await Promise.all([
     harness.cacheFor('reading-room-shell-v65').put('old-shell', new Response('x')),
     harness.cacheFor(currentShell).put('shell', new Response('x')),
-    harness.cacheFor('reading-room-covers-v3').put('cover', new Response('x')),
+    harness.cacheFor(currentCovers).put('cover', new Response('x')),
     harness.cacheFor('reading-room-award-logos-v0').put('old-award', new Response('x')),
     harness.cacheFor('reading-room-award-logos-v1').put(awardUrl, new Response('award'))
   ]);
   await harness.activate();
   assert.deepEqual([...harness.stores.keys()].sort(), [
     'reading-room-award-logos-v1',
-    'reading-room-covers-v3',
+    currentCovers,
     currentShell
   ]);
 });
@@ -125,9 +126,9 @@ test('award cache lifecycle is independent of shell releases and removes only ob
 test('ordinary Supabase book covers keep their existing network-first behaviour', async () => {
   const coverUrl = 'https://fbbpovieqfsjunmqtxvf.supabase.co/storage/v1/object/public/book-covers/cover.webp';
   const harness = createHarness(async () => new Response('fresh-cover', { status: 200 }));
-  await harness.cacheFor('reading-room-covers-v3').put(coverUrl, new Response('cached-cover'));
+  await harness.cacheFor(currentCovers).put(coverUrl, new Response('cached-cover'));
   const result = await harness.fetchEvent(coverUrl);
   assert.equal(await result.response.text(), 'fresh-cover');
-  assert.equal(await (await harness.cacheFor('reading-room-covers-v3').match(coverUrl)).text(), 'fresh-cover');
+  assert.equal(await (await harness.cacheFor(currentCovers).match(coverUrl)).text(), 'fresh-cover');
   assert.equal(harness.stores.get('reading-room-award-logos-v1'), undefined);
 });

@@ -38,6 +38,20 @@ test('the Book eyebrow uses the original year only when present', () => {
     /<p class="eyebrow">Nonfiction<\/p>/);
 });
 
+test('reading length, verified copy metadata and provider estimates have independent labels', () => {
+  const input = { country: 'nyu', language: 'eng', total_pages: 423, reading_total_pages: 423, edition_page_count: 432 };
+  const html = bookDetailView(state(input));
+  assert.match(html, /Length<\/small><strong>423 pages/);
+  assert.match(html, /Reading pages<\/span><strong>423/);
+  assert.match(html, /Edition pages \(unverified\)<\/span><strong>432/);
+  assert.match(html, /Publication place<\/span><strong>New York, United States/);
+  assert.match(html, /Language<\/span><strong>English/);
+  assert.match(html, /≈105,750 words/);
+  const verified = bookDetailView(state({ ...input, total_pages: 432, reading_total_pages: null, page_count_verified: true }));
+  assert.match(verified, /Length<\/small><strong>Not recorded/);
+  assert.match(verified, /Edition pages \(verified\)<\/span><strong>432/);
+});
+
 test('the queue button follows Start or Resume reading and respects queue eligibility', () => {
   for (const [overall_status, ownership_status, start, queue] of [
     ['Owned - Unread', 'Owned', 'Start reading', true],

@@ -16,7 +16,7 @@ async function verifyCopy(book){
 }
 
 async function confirmPages(book){
- const pages=Number(book.edition_page_count||book.total_pages||0);if(!pages)return;
+ const pages=Number(book.edition_page_count);if(!Number.isSafeInteger(pages)||pages<=0)return;
  try{
   const {error}=await supabase.rpc('set_book_page_count',{p_book_id:book.id,p_total_pages:pages,p_source:'physical copy confirmation'});if(error)throw error;
   await clearCaches();toast(`${pages} pages confirmed for this copy.`);window.dispatchEvent(new CustomEvent('reading-room:refresh'));

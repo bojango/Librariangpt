@@ -5,7 +5,7 @@ import { tasteIdentity } from '../features/taste-identity.js';
 import { feedTab } from '../features/activity-feed.js';
 import { readingDurationText } from '../ui/format.js';
 import { readerIdentity } from '../utils/reader-identity.js';
-import { lifetimePagesRead } from '../utils/reading-pages.js';
+import { positivePageCount, readingPageTotals, recordedReadingPageCount } from '../utils/reading-pages.js';
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 
@@ -33,7 +33,7 @@ export function profileEditMarkup(profile = {}, metadata = {}) {
 function statRows(state) {
   const read = state.books.filter(book => book.overall_status === 'Read');
   const ratings = read.filter(book => book.user_rating_5 != null).map(book => Number(book.user_rating_5)).filter(Number.isFinite);
-  const totalPages = read.reduce((sum, book) => sum + (Number(book.total_pages) || 0), 0);
+  const completed = state.readingRecords == null ? null : readingPageTotals(state.readingRecords, state.books).completed;
   const year = new Date().getFullYear();
   const values = [
     ['BOOKS READ', read.length],
@@ -43,7 +43,7 @@ function statRows(state) {
     ['WISHLIST', state.books.filter(book => book.overall_status === 'Wishlist').length],
     ['AVERAGE RATING', ratings.length ? (ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length).toFixed(1) : '—']
   ];
-  if (totalPages) values.push(['KNOWN PAGES READ', totalPages.toLocaleString('en-GB')]);
+  values.push(['PAGES FROM COMPLETED READS', completed?.toLocaleString('en-GB') ?? '—']);
   const time = profileReadingTime(state.readingTimeSessions);
   const timeValue = seconds => state.readingTimeSessions == null ? '—' : durationCompact(seconds);
   values.push(
@@ -94,14 +94,13 @@ function historyItem(event) {
 
 function historyPageCount(event) {
   const { book, edition } = event;
-  const positivePages = value => Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
   const displayEdition = book.current_edition_id || book.display_edition_id || book.reference_edition_id;
   const sameEdition = event.edition_id && event.edition_id === displayEdition;
   const sameLegacyReading = !event.edition_id && !displayEdition && event.completion &&
     event.completion === book.completed_at && book.overall_status === 'Read';
-  const verifiedPages = edition?.page_count_verified && edition.book_id === event.book_id ? positivePages(edition.page_count) : null;
-  const libraryPages = event.eventType === 'fallback' || sameEdition || sameLegacyReading ? positivePages(book.total_pages) : null;
-  return positivePages(event.total_pages) || verifiedPages || libraryPages;
+  const verifiedPages = edition?.page_count_verified && edition.book_id === event.book_id ? positivePageCount(edition.page_count) : null;
+  const libraryPages = event.eventType === 'fallback' || sameEdition || sameLegacyReading ? recordedReadingPageCount(book) : null;
+  return positivePageCount(event.total_pages) ?? verifiedPages ?? libraryPages;
 }
 
 function historyTab(state) {
@@ -127,6 +126,6 @@ export function profileView(state) {
   const tabs = [['feed', 'Feed'], ['stats', uiCopyHtml('profile.stats')], ['taste', uiCopyHtml('profile.tasteProfile')], ['history', uiCopyHtml('profile.history')]];
   const content = tab === 'taste' ? tasteTab(state, identity) : tab === 'history' ? historyTab(state) : tab === 'stats' ? statsTab(state) : feedTab(state);
   const avatarLabel = state.profile?.avatar_path ? 'Change profile photo' : 'Upload profile photo';
-  const stats = [['Books Read', state.books.filter(b => b.overall_status === 'Read').length], ['Pages Read', state.readingRecords == null ? '—' : lifetimePagesRead(state.readingRecords, state.books).toLocaleString('en-GB')], ['Wishlist', state.books.filter(b => b.overall_status === 'Wishlist').length]];
+  const stats = [['Books Read', state.books.filter(b => b.overall_status === 'Read').length], ['Total Pages Read', state.readingRecords == null ? '—' : readingPageTotals(state.readingRecords, state.books).total.toLocaleString('en-GB')], ['Wishlist', state.books.filter(b => b.overall_status === 'Wishlist').length]];
   return chrome(`<div class="profile-page"><header class="profile-page-title"><p class="eyebrow">Private reader profile</p><h1>${uiCopyHtml('profile.title')}</h1></header><section class="profile-card"><span class="profile-display-id">#0001</span><button class="profile-avatar" type="button" data-avatar-menu aria-label="${avatarLabel}">${profileImage(state.profile, identity)}</button><div class="profile-identity"><span class="profile-private">PRIVATE</span><div class="profile-identity-main"><h2><button type="button" class="profile-inline-identity" data-identity-edit aria-label="Edit username and identity">${escapeHtml(identity.handle)}</button></h2><button type="button" class="profile-library-name" data-library-name-edit aria-label="Edit library name">${escapeHtml(state.profile?.library_name || 'Name your library')}</button></div><p class="profile-genres">${escapeHtml(taste.genres.join(' / '))}</p></div><div class="profile-card-summary"><p id="profile-summary" class="profile-bio is-collapsed">${escapeHtml(taste.summary)}</p><button class="inline-expand" type="button" data-expand="profile-summary" aria-controls="profile-summary" aria-expanded="false">See more</button></div><div class="profile-card-stats">${stats.map(([label,value]) => `<div><strong>${value}</strong><span>${label}</span></div>`).join('')}</div></section><label class="sr-only" for="profile-avatar-input">${avatarLabel}</label><input class="sr-only" id="profile-avatar-input" type="file" data-avatar-input accept="image/jpeg,image/png,image/webp"><div class="profile-tabs" role="tablist" aria-label="Profile sections">${tabs.map(([key, label]) => `<button id="profile-tab-${key}" type="button" role="tab" data-profile-tab="${key}" aria-controls="profile-panel-${key}" aria-selected="${String(tab === key)}" tabindex="${tab === key ? '0' : '-1'}" class="${tab === key ? 'active' : ''}">${label}</button>`).join('')}</div>${content}</div>`, 'profile');
 }

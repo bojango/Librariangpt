@@ -94,7 +94,7 @@ test('iPhone profile feed, timestamp, filters, pagination, all tabs and back nav
   await expect(page.locator('.profile-inline-identity')).toHaveText('@calum');
   await expect(page.locator('.profile-genres')).toHaveText('Sci-Fi');
   await expect(page.locator('.profile-card-stats strong')).toHaveText(['1','600','1']);
-  await expect(page.locator('.profile-card-stats span')).toHaveText(['Books Read','Pages Read','Wishlist']);
+  await expect(page.locator('.profile-card-stats span')).toHaveText(['Books Read','Total Pages Read','Wishlist']);
   await expect(page.locator('[data-profile-edit],.profile-avatar-action-icon,.terminal-profile-upload')).toHaveCount(0);
   await expect(page.locator('[data-expand="profile-summary"]')).toHaveAttribute('aria-expanded','false');
   await page.locator('[data-expand="profile-summary"]').click(); await expect(page.locator('[data-expand="profile-summary"]')).toHaveText('See less');

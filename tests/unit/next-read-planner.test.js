@@ -49,6 +49,26 @@ test('contextual next-read planner executes its real PostgreSQL migration and RP
     await assert.rejects(edit('add_first', { book_id: outsideQueue }), /Not authorized/);
   });
 
+  await scenario('moving one item preserves the displaced neighbour’s source and lock', async () => {
+    await rpc(db, 'refresh_up_next');
+    const initial = await queue(db);
+    const expected = initial.map(row => row.id);
+    const edited = [...expected];
+    [edited[5], edited[6]] = [edited[6], edited[5]];
+    await db.exec('set local role authenticated');
+    const edit = args => rpc(db, 'edit_up_next', ['reorder', args]);
+    const moved = await edit({ expected_queue_ids: expected, queue_ids: edited, moved_queue_id: edited[5] });
+    assert.deepEqual(moved.map(row => row.queue_id), edited);
+    assert.equal(moved[5].locked, true);
+    assert.equal(moved[5].source, 'Manual');
+    assert.equal(moved[6].locked, false);
+    assert.equal(moved[6].source, 'AI');
+    await assert.rejects(edit({ expected_queue_ids: expected, queue_ids: edited, moved_queue_id: edited[5] }), { code: '40001' });
+    await assert.rejects(edit({ expected_queue_ids: edited, queue_ids: edited.toReversed(), moved_queue_id: edited[5] }), { code: '22023' });
+    await rpc(db, 'refresh_up_next');
+    assert.equal((await queue(db)).find(row => row.id === edited[5]).position, 6);
+  });
+
   await scenario('eight candidates, no duplicates, deterministic refresh and reserve promotion', async () => {
     await rpc(db, 'refresh_up_next');
     const first = await queue(db);

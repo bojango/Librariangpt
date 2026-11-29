@@ -8,7 +8,19 @@ import { upNextMetadata } from './up-next-metadata.js';
 export function openUpNextDetails(item, books) {
   const root = showModal(`<div class="upnext-detail-shell"><button class="upnext-detail-close" type="button" data-close aria-label="Close">×</button><div class="upnext-detail-head">${cover(item, 'upnext-detail-cover')}<div class="upnext-detail-meta"><p class="upnext-source ${item.source === 'Manual' ? 'manual' : 'ai'}">${item.source === 'Manual' ? 'Your pick' : 'Librarian pick'}${item.locked ? ' · locked' : ''}</p><h2>${esc(item.title)}</h2><p class="upnext-detail-author">${esc(item.authors || 'Unknown author')}</p>${upNextMetadata(item, { detailed: true })}</div></div><div class="upnext-detail-reason"><h3>Why it’s up next</h3><p>${esc(item.reason || item.why_recommended || 'This is a strong fit for what you appear to want next.')}</p></div><div class="upnext-detail-actions"><button class="btn btn-primary" data-read-now type="button">Read now</button><button class="btn" data-open-queued type="button">Open book</button></div></div>`, 'upnext-detail-backdrop');
   root.querySelector('[data-open-queued]').addEventListener('click', () => { closeModal(); location.hash = `#/book/${encodeURIComponent(item.id)}`; });
-  root.querySelector('[data-read-now]').addEventListener('click', async event => { event.currentTarget.disabled = true; try { const book = books.find(row => row.id === item.id) || item; await rpc('start_reading', { p_book_id: item.id, p_edition_id: book.current_edition_id || book.display_edition_id || null, p_total_pages: book.total_pages ? Number(book.total_pages) : null }); closeModal(); toast(`${item.title} is now your current read.`); window.dispatchEvent(new CustomEvent('reading-room:refresh')); } catch (error) { toast(error.message || 'Could not start this book', true); event.currentTarget.disabled = false; } });
+  root.querySelector('[data-read-now]').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const book = books.find(row => row.id === item.id) || item;
+      await rpc('start_reading', { p_book_id: item.id, p_edition_id: book.current_edition_id || book.display_edition_id || null, p_total_pages: book.total_pages ? Number(book.total_pages) : null });
+      closeModal(); toast(`${item.title} is now your current read.`);
+      window.dispatchEvent(new CustomEvent('reading-room:refresh'));
+    } catch (error) {
+      toast(error.message || 'Could not start this book', true);
+      button.disabled = false;
+    }
+  });
 }
 
 export function openUpNextManager(mutate) {
@@ -47,7 +59,7 @@ export function openUpNextManager(mutate) {
       const index = queue_ids.indexOf(queue_id);
       const next = index + (button.dataset.queueMove === 'up' ? -1 : 1);
       [queue_ids[index], queue_ids[next]] = [queue_ids[next], queue_ids[index]];
-      void mutate('reorder', { queue_ids, expected_queue_ids });
+      void mutate('reorder', { queue_ids, expected_queue_ids, moved_queue_id: queue_id });
     }
   });
   form.addEventListener('submit', event => {
@@ -105,5 +117,16 @@ export function openUpNextManager(mutate) {
 
 export function openRecommendation(item) {
   const root = showModal(`<div class="recommended-detail-shell"><button class="recommended-detail-close" type="button" data-close aria-label="Close">×</button><div class="recommended-detail-head">${cover(item, 'recommended-detail-cover')}<div class="recommended-detail-meta"><span class="recommended-badge ${item.recommendation_strength === 'Wildcard' ? 'wildcard' : ''}">${esc(item.recommendation_strength || 'Recommended')}</span><h2>${esc(item.title)}</h2><p class="recommended-detail-author">${esc(item.authors || 'Unknown author')}</p>${item.match_score_10 != null ? `<p class="recommended-detail-score">Match ${Number(item.match_score_10).toFixed(1)}/10</p>` : ''}</div></div><div class="recommended-detail-reason"><h3>Why I’m recommending it</h3><p>${esc(item.why_recommended || 'Recommended from your current Taste Profile and reading feedback.')}</p></div><div class="recommended-detail-actions"><button class="btn btn-primary" data-recommend-wishlist>Add to wish list</button></div></div>`, 'recommended-detail-backdrop');
-  root.querySelector('[data-recommend-wishlist]').addEventListener('click', async event => { event.currentTarget.disabled = true; try { await rpc('recommendation_add_to_wishlist', { p_recommendation_id: item.recommendation_id }); closeModal(); toast(`${item.title} added to your wish list.`); window.dispatchEvent(new CustomEvent('reading-room:refresh')); } catch (error) { toast(error.message || 'Could not add this book', true); event.currentTarget.disabled = false; } });
+  root.querySelector('[data-recommend-wishlist]').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await rpc('recommendation_add_to_wishlist', { p_recommendation_id: item.recommendation_id });
+      closeModal(); toast(`${item.title} added to your wish list.`);
+      window.dispatchEvent(new CustomEvent('reading-room:refresh'));
+    } catch (error) {
+      toast(error.message || 'Could not add this book', true);
+      button.disabled = false;
+    }
+  });
 }

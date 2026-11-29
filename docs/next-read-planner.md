@@ -35,6 +35,14 @@ Intent replacement closes the old record rather than overwriting it. Starting a 
 
 ## Ranking and queue behaviour
 
+`context-v2.1` is prepared by the [Phase 1 audit](phase-1-stability-audit.md).
+It puts eligible non-conflicting desired IDs ahead of incidental matches within
+the appetite group, with the same position and availability rules below.
+Manager arrows lock the moved choice. Displaced neighbours retain their
+existing source and lock state, and explicit legacy whole-list reorders still
+lock every changed slot. Existing historical locks remain part of the queue
+until the reader edits them.
+
 `context-v2` uses ordered rules and structural availability limits, not a single total score:
 
 1. Exclude current reads, Read, DNF, Not Interested, dismissed recommendations and manual exclusions. Unknown eligibility is not silently accepted. A lock does not bypass these exclusions.

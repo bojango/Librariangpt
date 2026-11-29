@@ -10,9 +10,16 @@ export function setDataDiagnosticHook(hook) {
 }
 
 function dedupe(key, work) {
-  if (!requests.has(key)) requests.set(key, Promise.resolve().then(work).finally(() => requests.delete(key)));
-  else diagnosticHook?.event('request_deduped', { request_key: key });
-  return requests.get(key);
+  const pending = requests.get(key);
+  if (pending) {
+    diagnosticHook?.event('request_deduped', { request_key: key });
+    return pending;
+  }
+  const request = Promise.resolve().then(work).finally(() => {
+    if (requests.get(key) === request) requests.delete(key);
+  });
+  requests.set(key, request);
+  return request;
 }
 
 function unwrap(result, fallback = []) {
@@ -71,20 +78,32 @@ export async function loadReadingRecords(client = supabase) {
   }
 }
 
+export async function loadReadingHistory(client = supabase) {
+  const history = [];
+  for (let offset = 0; ; offset += 1000) {
+    const rows = unwrap(await client.from('reading_sessions')
+      .select('id,book_id,edition_id,total_pages,session_type,completed_at,started_at,user_rating_5,format_read,created_at,edition:editions!reading_sessions_edition_id_fkey(book_id,page_count,page_count_verified)')
+      .eq('status', 'Completed').order('completed_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false }).order('id').range(offset, offset + 999));
+    history.push(...rows);
+    if (rows.length < 1000) return history;
+  }
+}
+
 export function loadLibrarySnapshot() {
   return dedupe('library-snapshot', async () => {
-    // Coalesce meaningful database changes into one refresh before reading the queue.
-    // Preserve the cached queue if the planner is temporarily unavailable.
-    await optional(supabase.rpc('refresh_up_next', { p_reason: 'library_snapshot', p_force: false }), null);
+    // Only the queue read depends on completion of the planner refresh.
+    const queue = optional(supabase.rpc('refresh_up_next', { p_reason: 'library_snapshot', p_force: false }), null)
+      .then(() => optional(loadUpNext(), null));
     const [books, recommendations, upNext, aiRecommendations, chapters, profile, tasteProfile, readingHistory, readingTimeSessions, readingRecords, collectionData] = await Promise.all([
       supabase.from('v_library').select('*').order('title'),
       optional(supabase.from('recommendations').select('book_id,recommendation_strength,match_score_10,recommendation_status,why_recommended,frontend_featured,frontend_shelf,user_interest,prediction_accuracy_5,outcome,date_recommended').order('match_score_10', { ascending: false, nullsFirst: false })),
-      optional(loadUpNext(), null),
+      queue,
       optional(supabase.from('v_ai_recommendations').select('*').order('display_rank', { ascending: true })),
       optional(supabase.from('v_library_chapters').select('*').eq('overall_status', 'Currently Reading')),
       optional(supabase.from('reader_profiles').select('display_name,handle,library_name,short_bio,avatar_path,updated_at').maybeSingle(), null),
       optional(supabase.from('taste_profile').select('id,dimension,preference,direction,strength,confidence,evidence_count,last_updated,taste_evidence(id,book_id,relation,weight,book:books(id,title,primary_genre))').order('last_updated', { ascending: false, nullsFirst: false })),
-      optional(supabase.from('reading_sessions').select('id,book_id,edition_id,total_pages,session_type,completed_at,started_at,user_rating_5,format_read,created_at,edition:editions!reading_sessions_edition_id_fkey(book_id,page_count,page_count_verified)').eq('status', 'Completed').order('completed_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false })),
+      optional(loadReadingHistory()),
       optional(loadReadingTimeSessions(), null),
       optional(loadReadingRecords(), null),
       loadCollectionData()

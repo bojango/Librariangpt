@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lifetimePagesRead } from '../../src/utils/reading-pages.js';
+import { lifetimePagesRead, readingPageTotals, recordedReadingPageCount } from '../../src/utils/reading-pages.js';
 import { loadReadingRecords } from '../../src/data/library.js';
 
 test('lifetime pages count each completed read/reread and partial lifecycle once, never its library mirror', () => {
@@ -13,8 +13,15 @@ test('lifetime pages count each completed read/reread and partial lifecycle once
   ];
   const books = [{id:'b',overall_status:'Currently Reading',current_page:42,total_pages:280}];
   assert.equal(lifetimePagesRead([...records,records[0]],books),659);
+  assert.deepEqual(readingPageTotals(records, books), { completed: 580, partial: 79, total: 659 });
   // Overlapping timed ranges and test timers have no role in lifetime page counts.
   assert.equal(lifetimePagesRead([...records,{id:'timer',book_id:'b',session_kind:'test',start_page:42,end_page:60}],books),659);
+});
+
+test('an unverified edition estimate is excluded when the stored reading length is unknown', () => {
+  const legacy = { id: 'legacy', overall_status: 'Read', total_pages: 432, reading_total_pages: null, current_page: 87 };
+  assert.equal(recordedReadingPageCount(legacy), null);
+  assert.equal(readingPageTotals([], [legacy]).completed, 87);
 });
 
 test('legacy library pages, missing totals and invalid progress are handled conservatively', () => {

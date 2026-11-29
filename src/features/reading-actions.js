@@ -2,19 +2,30 @@ import { supabase } from '../data/supabase.js';
 import { addManualCover, invoke, rpc } from '../data/library.js';
 import { esc, progressText } from '../ui/format.js';
 import { closeModal, showModal, toast } from '../ui/feedback.js';
+import { recordedReadingPageCount } from '../utils/reading-pages.js';
 
 const refresh = () => window.dispatchEvent(new CustomEvent('reading-room:refresh'));
 
 export function openProgress(book) {
-  const root = showModal(`<h2>Update ${esc(book.title)}</h2><p>${esc(progressText(book))}</p><form id="progress-form" class="form-stack"><div class="field"><label for="page">Current page</label><input class="input" id="page" name="page" type="number" min="0" ${book.total_pages ? `max="${book.total_pages}"` : ''} value="${book.current_page ?? ''}" required></div><div class="field"><label for="total-pages">Total pages</label><input class="input" id="total-pages" name="total" type="number" min="1" value="${book.total_pages ?? ''}"></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save progress</button></div></form>`);
-  root.querySelector('#progress-form').addEventListener('submit', async event => {
-    event.preventDefault(); const button = event.currentTarget.querySelector('[type="submit"]'); button.disabled = true;
+  const recorded = recordedReadingPageCount(book);
+  const root = showModal(`<h2>Update ${esc(book.title)}</h2><p>${esc(progressText(book))}</p><form id="progress-form" class="form-stack"><div class="field"><label for="page">Current page</label><input class="input" id="page" name="page" type="number" min="0" value="${book.current_page ?? ''}" required></div><div class="field"><label for="total-pages">Total pages</label><input class="input" id="total-pages" name="total" type="number" min="1" value="${recorded ?? ''}"></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save progress</button></div></form>`);
+  const form = root.querySelector('#progress-form');
+  const { page, total } = form.elements;
+  const syncPageLimit = () => { page.max = total.value || (recorded ?? ''); };
+  total.addEventListener('input', syncPageLimit);
+  syncPageLimit();
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type="submit"]');
+    if (button.disabled) return;
+    button.disabled = true;
     try {
-      const page = Number(event.currentTarget.page.value);
-      const total = event.currentTarget.total.value ? Number(event.currentTarget.total.value) : null;
-      if (total && total !== Number(book.total_pages)) await rpc('set_reading_page_count', { p_book_id: book.id, p_total_pages: total, p_source: 'frontend' });
-      await rpc('update_reading_progress', { p_book_id: book.id, p_page: page, p_source: 'frontend' });
-      closeModal(); toast('Progress updated.'); refresh();
+      await rpc('save_reading_progress', {
+        p_book_id: book.id, p_page: page.valueAsNumber,
+        p_total_pages: total.value && total.valueAsNumber !== recorded ? total.valueAsNumber : null
+      });
+      if (form.isConnected) closeModal();
+      toast('Progress updated.'); refresh();
     } catch (error) { toast(error.message || 'Could not update progress', true); button.disabled = false; }
   });
 }
@@ -113,7 +124,7 @@ export function openReview(book) {
 }
 
 export function openPageCount(book) {
-  const root = showModal(`<h2>Edit page count</h2><form id="pages-form" class="form-stack"><div class="field"><label for="pages">Total pages</label><input class="input" id="pages" name="pages" type="number" min="1" value="${book.edition_page_count || book.total_pages || ''}" required></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save pages</button></div></form>`);
+  const root = showModal(`<h2>Edit page count</h2><form id="pages-form" class="form-stack"><div class="field"><label for="pages">Total pages</label><input class="input" id="pages" name="pages" type="number" min="1" value="${recordedReadingPageCount(book) ?? (book.page_count_verified ? book.edition_page_count ?? '' : '')}" required></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save pages</button></div></form>`);
   root.querySelector('#pages-form').addEventListener('submit', event => submitAction(event, 'set_book_page_count', { p_book_id: book.id, p_total_pages: Number(event.currentTarget.pages.value), p_source: 'frontend' }, 'Page count updated.'));
 }
 
