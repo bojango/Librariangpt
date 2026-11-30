@@ -73,6 +73,9 @@ Deno.serve(async (request: Request) => {
     if (cached.length && (!force || cached.some(row => row.verified || row.source === 'narrative_research'))) {
       return json({ ok: true, cached: true, imported: cached.length });
     }
+    // Generation 132 clients may still call this endpoint during the upgrade.
+    // Only an explicit research request may contact the provider.
+    if (body?.research !== true) return json({ ok: true, imported: 0, status: 'research_required' });
 
     let openLibraryEditionId = book.open_library_edition_id || null;
     const isbn = book.isbn13 || book.isbn10;

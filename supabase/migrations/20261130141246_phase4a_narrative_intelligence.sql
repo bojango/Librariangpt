@@ -115,6 +115,11 @@ create table private.narrative_section_evidence (
   verification text not null check (verification in ('reviewed','candidate','conflicting')),
   confidence text not null check (confidence in ('high','medium','low')),
   source_key text not null,
+  structure_reviewed boolean not null default false,
+  confirmation_keys text[] not null default '{}',
+  check (confirmation_keys <@ array['number','title','pair']::text[] and array_position(confirmation_keys,null) is null),
+  check (case when structure_reviewed then verification='reviewed' and confidence='high' and cardinality(confirmation_keys)>0
+    else cardinality(confirmation_keys)=0 end),
   primary key (edition_id,version,sequence_no),
   foreign key (edition_id,version) references private.narrative_research_publications(edition_id,version) on delete cascade
 );
@@ -130,9 +135,11 @@ create table private.narrative_edition_boundaries (
   end_page integer check (end_page>=start_page),
   section_sequence integer,
   source_key text not null,
+  section_completion boolean not null default false,
   check ((start_page is null)=(end_page is null)),
   check (num_nonnulls(start_page,section_sequence)<=1),
   check (precision<>'exact' or num_nonnulls(start_page,section_sequence)=1),
+  check (not section_completion or (section_sequence is not null and verification='reviewed' and confidence='high')),
   primary key (edition_id,version,development_id),
   foreign key (edition_id,version) references private.narrative_research_publications(edition_id,version) on delete cascade,
   foreign key (edition_id,version,section_sequence) references private.narrative_section_evidence(edition_id,version,sequence_no)
@@ -150,6 +157,23 @@ create table private.narrative_reading_spans (
   through_page integer not null check (through_page>=first_page),
   primary key (session_id,source_ref)
 );
+
+create table private.narrative_section_completions (
+  session_id uuid not null references public.reading_sessions(id) on delete cascade,
+  edition_id uuid not null,
+  version bigint not null,
+  section_sequence integer not null,
+  session_revision uuid,
+  library_revision uuid,
+  identity_revision uuid,
+  source_ref text primary key,
+  confirmed_at timestamptz not null default clock_timestamp(),
+  withdrawn_at timestamptz,
+  foreign key (edition_id,version,section_sequence) references private.narrative_section_evidence
+    (edition_id,version,sequence_no) on delete cascade
+);
+create index narrative_section_completion_scope on private.narrative_section_completions(session_id,edition_id,version,section_sequence)
+  where withdrawn_at is null;
 
 create table private.narrative_feedback_links (
   feedback_id uuid not null references public.reading_feedback(id) on delete cascade,
@@ -183,7 +207,8 @@ declare relation regclass;
 begin
   foreach relation in array array['private.narrative_research_work','private.narrative_research_publications',
     'private.narrative_developments','private.narrative_section_evidence','private.narrative_edition_boundaries',
-    'private.narrative_reading_spans','private.narrative_feedback_links','private.narrative_discussions']::regclass[] loop
+    'private.narrative_reading_spans','private.narrative_section_completions','private.narrative_feedback_links',
+    'private.narrative_discussions']::regclass[] loop
     execute format('alter table %s enable row level security',relation);
     execute format('revoke all on %s from public,anon,authenticated,service_role',relation);
   end loop;
@@ -283,11 +308,11 @@ end $$;
 
 create function private.narrative_edition_source(p_source jsonb,p_edition public.editions) returns boolean
 language sql immutable set search_path='' as $$
-  select coalesce(case p_source->>'kind'
-    when 'reader_copy' then (p_source->>'edition_id')=p_edition.id::text
-    when 'publisher' then (p_source->>'isbn13')=p_edition.isbn13
-    when 'preview' then (p_source->>'isbn13')=p_edition.isbn13
-    when 'catalogue' then (p_source->>'isbn13')=p_edition.isbn13
+  select coalesce(case
+    when p_source->>'kind'='reader_copy' then p_source->>'edition_id'=p_edition.id::text
+    when p_source->>'kind' in ('publisher','preview','catalogue') then (p_source->>'isbn13' is not null or p_source->>'isbn10' is not null)
+      and (p_source->>'isbn13' is null or p_source->>'isbn13'=p_edition.isbn13)
+      and (p_source->>'isbn10' is null or p_source->>'isbn10'=p_edition.isbn10)
     else false end,false);
 $$;
 
@@ -329,7 +354,7 @@ begin
      or jsonb_array_length(p_payload->'developments')>24 or exists (
        select 1 from jsonb_each(sources) s(k,v) where k !~ '^[a-z0-9][a-z0-9_-]{0,39}$'
          or jsonb_typeof(v) is distinct from 'object'
-         or v-array['kind','url','reference','revision','locator','isbn13','edition_id']<>'{}'
+         or v-array['kind','url','reference','revision','locator','isbn13','isbn10','edition_id']<>'{}'
          or coalesce(v->>'kind','') not in ('publisher','author','preview','catalogue','study','reader_copy','reader_feedback')
          or coalesce(length(btrim(v->>'revision')),0) not between 1 and 120
          or coalesce(length(btrim(v->>'locator')),0) not between 1 and 160
@@ -361,7 +386,8 @@ begin
 
   for item in select * from jsonb_to_recordset(p_payload->'sections') as s(
     sequence_no integer,level smallint,entry_type text,chapter_number text,chapter_title text,
-    start_page integer,end_page integer,precision text,verification text,confidence text,source_key text)
+    start_page integer,end_page integer,precision text,verification text,confidence text,source_key text,structure_reviewed boolean,
+    confirmation_keys text[])
   loop
     source_data:=sources->item.source_key;
     if source_data is null or coalesce(item.sequence_no,0)<=0 or coalesce(item.level,1)<0
@@ -369,6 +395,8 @@ begin
        or coalesce(length(btrim(item.chapter_title)),0) not between 1 and 300
        or length(item.chapter_number)>30 or (item.end_page is not null and item.start_page is null)
        or item.start_page<1 or item.end_page<item.start_page
+       or (item.structure_reviewed and (not private.narrative_edition_source(source_data,edition)
+         or (item.confirmation_keys && array['number','pair']::text[] and nullif(btrim(item.chapter_number),'') is null)))
        or (item.precision='exact' and item.verification='reviewed' and (
          item.start_page is null or not private.narrative_edition_source(source_data,edition)
          or (edition.page_count_verified and greatest(item.end_page,item.start_page)>edition.page_count))) then
@@ -385,16 +413,25 @@ begin
         end_page=excluded.end_page,source=excluded.source,source_url=excluded.source_url,verified=excluded.verified,notes=null
       where not edition_chapters.verified or excluded.verified
       returning * into chapter;
+    if chapter.id is null and item.structure_reviewed then
+      select * into chapter from public.edition_chapters c where c.edition_id=p_edition and c.sequence_no=item.sequence_no
+        and row(c.level,c.entry_type,c.chapter_number,c.chapter_title) is not distinct from
+          row(coalesce(item.level,1),item.entry_type,item.chapter_number,item.chapter_title)
+        and (item.start_page is null or item.start_page=c.start_page)
+        and (item.end_page is null or item.end_page=c.end_page);
+      if not found then raise exception 'Structure conflicts with a preserved chapter row' using errcode='22023'; end if;
+    end if;
     insert into private.narrative_section_evidence values(p_edition,p_version,item.sequence_no,chapter.id,
       chapter.updated_at,case when chapter.id is not null then private.narrative_chapter_fingerprint(chapter) end,
-      item.precision,item.verification,item.confidence,item.source_key);
+      item.precision,item.verification,item.confidence,item.source_key,coalesce(item.structure_reviewed,false),
+      coalesce(item.confirmation_keys,'{}'));
   end loop;
 
   for item in select * from jsonb_to_recordset(p_payload->'developments') as d(
     event_key text, previous_fact_id uuid,category text,fact text,interpretation text,location text,confidence text,
     verification text,sensitivity text,significance text,taste_dimensions text[],fact_source_key text,
     boundary_precision text,boundary_verification text,boundary_confidence text,
-    start_page integer,end_page integer,section_sequence integer,boundary_source_key text)
+    start_page integer,end_page integer,section_sequence integer,boundary_source_key text,section_completion boolean)
   loop
     source_data:=sources->item.fact_source_key;
     if source_data is null or exists(select 1 from unnest(item.taste_dimensions) k where k is null or length(btrim(k)) not between 1 and 60) then
@@ -424,10 +461,16 @@ begin
     if source_data is null or (item.boundary_precision='exact' and item.boundary_verification='reviewed' and (
       not private.narrative_edition_source(source_data,edition) or (edition.page_count_verified and item.end_page>edition.page_count)
     )) then raise exception 'Invalid edition boundary provenance' using errcode='22023'; end if;
+    if item.section_completion and (new_fact.verification<>'reviewed' or new_fact.confidence<>'high'
+      or not private.narrative_edition_source(source_data,edition)
+      or not exists(select 1 from private.narrative_section_evidence s where s.edition_id=p_edition
+        and s.version=p_version and s.sequence_no=item.section_sequence and s.structure_reviewed)) then
+      raise exception 'Unreviewed development or section completion association' using errcode='22023';
+    end if;
     insert into private.narrative_edition_boundaries(edition_id,version,development_id,precision,verification,
-      confidence,start_page,end_page,section_sequence,source_key)
+      confidence,start_page,end_page,section_sequence,source_key,section_completion)
     values(p_edition,p_version,new_fact.id,item.boundary_precision,item.boundary_verification,
-      item.boundary_confidence,item.start_page,item.end_page,item.section_sequence,item.boundary_source_key);
+      item.boundary_confidence,item.start_page,item.end_page,item.section_sequence,item.boundary_source_key,coalesce(item.section_completion,false));
   end loop;
 
   -- Overlapping top-level or sibling exact intervals require editorial resolution.
@@ -462,12 +505,13 @@ end $$;
 
 create function private.narrative_position(p_owner uuid,p_session uuid)
 returns table(session_id uuid,book_id uuid,edition_id uuid,current_page integer,total_pages integer,
-  session_revision uuid,library_revision uuid,identity_revision uuid,consistent_position boolean,exact_edition boolean)
+  session_revision uuid,library_revision uuid,identity_revision uuid,consistent_position boolean,exact_edition boolean,consistent_edition boolean)
 language sql stable set search_path='' as $$
   select s.id,s.book_id,s.edition_id,s.current_page,s.total_pages,s.narrative_position_revision,
     l.narrative_position_revision,e.narrative_identity_revision,
     coalesce(s.current_page=l.current_page and s.edition_id=l.current_edition_id and e.book_id=s.book_id,false),
-    coalesce(e.exact_copy_verified and e.page_count_verified and e.page_count=s.total_pages and s.total_pages=l.total_pages,false)
+    coalesce(e.exact_copy_verified and e.page_count_verified and e.page_count=s.total_pages and s.total_pages=l.total_pages,false),
+    coalesce(s.edition_id=l.current_edition_id and e.book_id=s.book_id,false)
   from public.reading_sessions s join public.library_entries l on l.user_id=s.user_id and l.book_id=s.book_id
   left join public.editions e on e.id=s.edition_id
   where s.id=p_session and s.user_id=p_owner and (
@@ -541,21 +585,114 @@ returns setof public.edition_chapters language sql stable set search_path='' as 
     and c.verified and c.end_page is not null;
 $$;
 
+create function private.reviewed_narrative_sections(p_edition uuid)
+returns table(version bigint,chapter_id bigint,sequence_no integer,confirmation_keys text[])
+language sql stable set search_path='' as $$
+  select p.version,c.id,c.sequence_no,s.confirmation_keys
+  from private.current_narrative_publication(p_edition) p
+  join public.editions e on e.id=p.edition_id
+  join private.narrative_section_evidence s on s.edition_id=p.edition_id and s.version=p.version
+  join public.edition_chapters c on c.id=s.chapter_id and c.edition_id=s.edition_id and c.sequence_no=s.sequence_no
+    and c.updated_at=s.chapter_updated_at and private.narrative_chapter_fingerprint(c)=s.chapter_fingerprint
+  where p.limitation<>'conflicting_sources' and s.structure_reviewed
+    and (e.exact_copy_verified or p.sources->s.source_key->>'kind'='reader_copy');
+$$;
+
+-- Match only the reader's own identifier. Never enumerate section titles in a
+-- normal Check-in response, including on an ambiguous or stale match.
+create function private.record_narrative_section_completion(p_owner uuid,p_session uuid,p_book uuid,p_edition uuid,
+  p_version bigint,p_entry_type text,p_number text,p_title text,p_completion text,p_source_ref text) returns text
+language plpgsql set search_path='' as $$
+declare pos record; prior private.narrative_section_completions; match_count integer; matched_sequence integer;
+  section_number text:=nullif(btrim(p_number),''); section_title text:=nullif(btrim(p_title),'');
+begin
+  perform private.recommendation_connector_check(p_owner);
+  if p_completion is distinct from 'completed' then return 'not_completed'; end if;
+  if (section_number is null and section_title is null) or (section_number is not null and p_entry_type is null)
+     or p_entry_type not in ('chapter','part','introduction','prologue','epilogue','appendix','section','other')
+     or length(section_number)>30 or length(section_title)>300
+     or p_version is null or p_version<1 or coalesce(p_source_ref,'') !~ '^message:[A-Za-z0-9._:-]{1,120}$' then
+    return 'unidentified_section';
+  end if;
+  select * into pos from private.narrative_position(p_owner,p_session);
+  if not found or not pos.consistent_edition or pos.book_id is distinct from p_book or pos.edition_id is distinct from p_edition
+    or not exists(select 1 from public.reading_sessions s where s.id=p_session and s.status='Reading') then
+    return 'unverified_scope';
+  end if;
+  if not exists(select 1 from private.current_narrative_publication(p_edition) p where p.version=p_version) then
+    return 'stale_structure';
+  end if;
+  -- Count matching identifiers in the entire current manifest, including
+  -- unreviewed rows. A reviewed Chapter 1 and a candidate Chapter 1 are ambiguous.
+  select count(*)::integer,min(c.sequence_no) into match_count,matched_sequence
+  from private.narrative_section_evidence s
+  join public.edition_chapters c on c.id=s.chapter_id and c.edition_id=s.edition_id and c.sequence_no=s.sequence_no
+  where s.edition_id=p_edition and s.version=p_version
+    and (p_entry_type is null or c.entry_type=p_entry_type)
+    and (section_number is null or lower(btrim(c.chapter_number))=lower(section_number))
+    and (section_title is null or lower(btrim(c.chapter_title))=lower(section_title));
+  if match_count>1 then return 'ambiguous_section'; end if;
+  if not exists(select 1 from private.reviewed_narrative_sections(p_edition) s where s.version=p_version
+    and s.sequence_no=matched_sequence and (
+      (section_number is not null and 'number'=any(s.confirmation_keys))
+      or (section_title is not null and 'title'=any(s.confirmation_keys))
+      or (section_number is not null and section_title is not null and 'pair'=any(s.confirmation_keys))))
+    then return 'unreviewed_section'; end if;
+  insert into private.narrative_section_completions(session_id,edition_id,version,section_sequence,
+    session_revision,library_revision,identity_revision,source_ref)
+  values(p_session,p_edition,p_version,matched_sequence,pos.session_revision,pos.library_revision,pos.identity_revision,p_source_ref)
+  on conflict do nothing;
+  if found then return 'recorded'; end if;
+  select * into prior from private.narrative_section_completions r where r.session_id=p_session and r.source_ref=p_source_ref;
+  return case when prior.withdrawn_at is null and row(prior.edition_id,prior.version,prior.section_sequence,
+    prior.session_revision,prior.library_revision,prior.identity_revision) is not distinct from
+    row(p_edition,p_version,matched_sequence,pos.session_revision,pos.library_revision,pos.identity_revision)
+    then 'duplicate' else 'conflict' end;
+end $$;
+
+create function private.withdraw_narrative_section_completion(p_owner uuid,p_session uuid,p_source_ref text) returns boolean
+language plpgsql set search_path='' as $$
+begin
+  perform private.recommendation_connector_check(p_owner);
+  update private.narrative_section_completions r set withdrawn_at=clock_timestamp()
+  from public.reading_sessions s where s.id=r.session_id and s.user_id=p_owner and r.session_id=p_session
+    and r.source_ref=p_source_ref and r.withdrawn_at is null;
+  return found;
+end $$;
+
+create function private.confirmed_narrative_sections(p_owner uuid,p_session uuid)
+returns table(chapter_id bigint,sequence_no integer,encountered_at timestamptz)
+language sql stable set search_path='' as $$
+  select s.chapter_id,s.sequence_no,min(r.confirmed_at)
+  from private.narrative_position(p_owner,p_session) p
+  cross join lateral private.reviewed_narrative_sections(p.edition_id) s
+  join private.narrative_section_completions r on r.session_id=p.session_id and r.edition_id=p.edition_id
+    and r.version=s.version and r.section_sequence=s.sequence_no
+  where p.consistent_edition and r.withdrawn_at is null and r.session_revision is not distinct from p.session_revision
+    and r.library_revision is not distinct from p.library_revision and r.identity_revision is not distinct from p.identity_revision
+  group by s.chapter_id,s.sequence_no;
+$$;
+
 create function private.completed_narrative_section(p_owner uuid,p_session uuid)
 returns table(id bigint,sequence_no integer,chapter_number text,chapter_title text,entry_type text,start_page integer,end_page integer)
 language sql stable set search_path='' as $$
   with spans as (select range_agg(int8range(first_page,through_page::bigint+1)) pages
-    from private.narrative_read_spans(p_owner,p_session))
+    from private.narrative_read_spans(p_owner,p_session)), completed as (
+    select c.id,c.sequence_no,c.entry_type,c.chapter_number,c.start_page,c.end_page
+    from private.narrative_position(p_owner,p_session) p cross join spans
+    cross join lateral private.exact_narrative_sections(p.edition_id) c
+    where spans.pages @> int8range(c.start_page,c.end_page::bigint+1)
+    union all
+    select c.id,c.sequence_no,c.entry_type,c.chapter_number,null::integer,null::integer
+    from private.confirmed_narrative_sections(p_owner,p_session) s join public.edition_chapters c on c.id=s.chapter_id
+  )
   select c.id,c.sequence_no,
     case when c.entry_type='chapter' and c.chapter_number ~ '^[0-9]{1,4}$' then c.chapter_number end,
     case c.entry_type when 'chapter' then case when c.chapter_number ~ '^[0-9]{1,4}$' then 'Chapter '||c.chapter_number else 'Chapter' end
       when 'part' then 'Part' when 'introduction' then 'Introduction' when 'prologue' then 'Prologue'
       when 'epilogue' then 'Epilogue' when 'appendix' then 'Appendix' else 'Section' end,
     c.entry_type,c.start_page,c.end_page
-  from private.narrative_position(p_owner,p_session) p cross join spans
-  cross join lateral private.exact_narrative_sections(p.edition_id) c
-  where spans.pages @> int8range(c.start_page,c.end_page::bigint+1)
-  order by c.end_page desc,c.level desc,c.sequence_no desc limit 1;
+  from completed c order by c.sequence_no desc,c.end_page desc nulls last limit 1;
 $$;
 
 create function private.current_narrative_feedback(p_owner uuid,p_session uuid)
@@ -575,6 +712,7 @@ returns table(development_id uuid,encounter_state text,confirmation text,encount
 language sql stable set search_path='' as $$
   with pos as materialized (select * from private.narrative_position(p_owner,p_session)),
   spans as materialized (select * from private.narrative_read_spans(p_owner,p_session)),
+  completed_sections as materialized (select * from private.confirmed_narrative_sections(p_owner,p_session)),
   coverage as (select range_agg(int8range(first_page,through_page::bigint+1)) pages from spans),
   verified_feedback as (
     select l.development_id,max(f.created_at) mentioned_at
@@ -585,11 +723,12 @@ language sql stable set search_path='' as $$
       pub.limitation,b.precision,b.verification,b.confidence,
       prior.limitation='conflicting_sources' or prior_boundary.verification='conflicting' conflict_veto,
       coalesce(c.start_page,b.start_page) first_page,coalesce(c.end_page,b.end_page) through_page,
-      f.mentioned_at
+      f.mentioned_at,completed.encountered_at section_completed_at
     from pos p join private.narrative_developments d on d.book_id=p.book_id and d.is_current
     left join verified_feedback f on f.development_id=d.id
     left join lateral private.current_narrative_publication(p.edition_id) pub on true
     left join private.narrative_edition_boundaries b on b.edition_id=pub.edition_id and b.version=pub.version and b.development_id=d.id
+    left join completed_sections completed on b.section_completion and completed.sequence_no=b.section_sequence
     left join private.narrative_research_work w on w.edition_id=p.edition_id
     left join private.narrative_research_publications prior on prior.edition_id=w.edition_id and prior.version=w.published_version
     left join private.narrative_edition_boundaries prior_boundary on prior_boundary.edition_id=prior.edition_id
@@ -602,12 +741,13 @@ language sql stable set search_path='' as $$
   )
   select c.id,case
       when c.fact_verification<>'reviewed' or c.fact_confidence<>'high' or c.conflict_veto then 'unknown'
-      when c.mentioned_at is not null or proved.encountered_at is not null then 'confirmed'
+      when c.mentioned_at is not null or c.section_completed_at is not null or proved.encountered_at is not null then 'confirmed'
       when c.exact_boundary and c.current_page<c.first_page then 'unread'
       when c.consistent_position and c.first_page is not null and c.current_page>=c.first_page then 'probably'
       else 'unknown' end,
-    case when c.mentioned_at is not null then 'reader_feedback' when proved.encountered_at is not null then 'verified_reading_span' end,
-    coalesce(c.mentioned_at,proved.encountered_at)
+    case when c.mentioned_at is not null then 'reader_feedback' when c.section_completed_at is not null then 'reader_completed_section'
+      when proved.encountered_at is not null then 'verified_reading_span' end,
+    coalesce(c.mentioned_at,least(c.section_completed_at,proved.encountered_at))
   from classified c cross join coverage
   cross join lateral (select max(s.encountered_at) encountered_at from spans s
     where c.exact_boundary and coverage.pages @> int8range(c.first_page,c.through_page::bigint+1)
@@ -740,6 +880,8 @@ begin
     'position_status',case when p.session_id is null then 'no_active_session'
        when not p.consistent_position or not p.exact_edition then 'exact_position_unverified' else 'edition_verified' end,
     'mapping_status',case when p.session_id is null then 'unknown' else coalesce(pub.limitation,'unknown') end,
+    'section_confirmation_version',(select max(s.version) from private.reviewed_narrative_sections(p.edition_id) s
+      where p.consistent_edition),
     'confirmed_section',(select to_jsonb(c)-array['id','chapter_title']||jsonb_build_object('label',c.chapter_title)
       from private.completed_narrative_section(p_owner,p.session_id) c),
     'recent_milestones',coalesce((select jsonb_agg(to_jsonb(r) order by r.encountered_at desc,r.id) from recent r),'[]'),

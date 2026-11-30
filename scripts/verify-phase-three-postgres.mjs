@@ -498,20 +498,55 @@ try {
   if (phase4a) {
     const migration = await readFile(applyFile,'utf8');
     const fixture = await readFile('tests/fixtures/phase4a-narrative.sql','utf8');
+    const packaged = migration.startsWith('\\set ON_ERROR_STOP');
     if (psql("select to_regclass('private.librarian_discovery_work') is null")==='t') {
       const phase3eMigration = await readFile('supabase/migrations/20261130092923_phase3e_proactive_librarian.sql','utf8');
       migrate('set role postgres;\n'+phase3eMigration);
+      migrate(`set role postgres; insert into supabase_migrations.schema_migrations(version,name,statements)
+        values('20261130092923','phase3e_proactive_librarian','{}') on conflict do nothing;`);
+    }
+    const releaseState = () => psql('',['-f','supabase/operations/verify-phase-4a.sql']).split('\n').map(JSON.parse);
+    const [before,...protectedBefore] = releaseState();
+    const runMigration = sql => migrate('set role postgres;\n'+sql);
+    const beforeSchema = catalogue();
+    assert.equal(before.phase4a_count,0);
+    if (packaged) {
+      runMigration(migration.replace(/commit;\s*$/i,'rollback;'));
+      assert.deepEqual(releaseState(),[before,...protectedBefore]);
+      assert.deepEqual(catalogue(),beforeSchema);
     }
     const startedAt = performance.now();
-    migrate('set role postgres;\n'+migration);
+    runMigration(migration);
     const applyMs = Math.round(performance.now()-startedAt);
+    const [after,...protectedAfter] = releaseState();
+    assert.deepEqual(protectedAfter,protectedBefore);
+    assert.equal(after.existing_routines_fingerprint,before.existing_routines_fingerprint);
+    assert.equal(after.narrative_table_count,9);
+    assert.equal(after.narrative_tables_with_rls,after.narrative_table_count);
+    assert.equal(after.private_table_grants,0);
+    assert.equal(after.private_function_grants,0);
+    assert.equal(after.browser_chapter_rows,false);
+    assert.equal(after.service_chapter_rows,true);
+    assert.equal(after.anon_optional_bridge,false);
+    assert.equal(after.browser_optional_bridge,false);
+    assert.equal(after.service_optional_bridge,true);
+    if (packaged) {
+      assert.equal(after.phase4a_count,1);
+      assert.equal(after.registry_count,before.registry_count+1);
+      const duplicate = attemptSql('set role postgres;\n'+migration,'phase_three_deployer');
+      assert.notEqual(duplicate.status,0);
+      assert.match(duplicate.stderr,/Phase 4A is already installed or partly applied/);
+    }
     if (!schemaOnly) psql(await readFile('tests/fixtures/phase4a-historical-review.sql','utf8'));
     psql(fixture);
+    psql(await readFile('tests/fixtures/phase4a-section-confirmation.sql','utf8'));
     const fixtureOwner = getOwner();
     const ownerView = browserValue(fixtureOwner,`select jsonb_build_object('rows',count(*),'exposed',count(*) filter (
       where current_chapter_title is not null and current_chapter_title !~ '^(Chapter( [0-9]+)?|Part|Introduction|Prologue|Epilogue|Appendix|Section)$'))
       from public.v_library_chapters`);
     assert.equal(ownerView.exposed,0);
+    const foreignView = browserValue('a4000000-0000-4000-8000-000000000002',`select to_jsonb(count(*)) from public.v_library_chapters`);
+    assert.equal(foreignView,0);
     const grants = value(`select jsonb_build_object(
       'browser_raw',has_table_privilege('authenticated','public.edition_chapters','SELECT'),
       'anon_raw',has_table_privilege('anon','public.edition_chapters','SELECT'),
@@ -529,7 +564,9 @@ try {
     assert.equal(optionalBridge,'progress_only');
     const testConcurrency = (await import('./verify-phase-four-concurrency.mjs')).verifyPhaseFourConcurrency;
     const concurrency = await testConcurrency({psql,value,concurrent,fixtureOwner});
-    console.log(JSON.stringify({schemaOnly,applyMs,historicalFeedbackReplayed:!schemaOnly,restrictions,ownerView,grants,concurrency},null,2));
+    console.log(JSON.stringify({schemaOnly,applyMs,packaged,rollbackRehearsed:packaged,protectedRelations:protectedAfter.length,
+      databaseRelease:after,historicalFeedbackReplayed:!schemaOnly,sectionConfirmationReplayed:true,restrictions,ownerView,foreignView,
+      grants,concurrency},null,2));
   } else if (phase3e) {
     assert.equal(schemaOnly,false,'Phase 3E release rehearsal requires the populated production backup');
     const owner = getOwner();

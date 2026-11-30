@@ -39,5 +39,30 @@ export async function verifyPhaseFourConcurrency({ psql, value, concurrent, fixt
   assert.deepEqual(after.recent_milestones,[]);
   const stale = `select private.record_narrative_reading_span('${fixtureOwner}','${session}','${edition}',${before.latest_progress.id},11,18,'message:stale-write')`;
   assert.equal(psql(stale),'stale_progress');
-  return { exclusiveResearchLease:true, retryIdempotent:true, atomicProgress:true, staleProgressRejected:true };
+
+  const bookmark = 'a4000000-0000-4000-8000-000000000007';
+  const tokenHash = 'ab'.repeat(32);
+  psql(`insert into public.nfc_bookmarks(id,user_id,name,token_hash,token_hint,pinned_book_id)
+    values('${bookmark}','${fixtureOwner}','Phase 4A synthetic NFC bookmark','${tokenHash}','fixture','${book}')`);
+  const serviceTap = () => value(`begin; set local role service_role; select public.tap_nfc_bookmark('${bookmark}','${tokenHash}'); commit;`,'authenticator');
+  const ownerCall = expression => value(`begin; ${authentication} select coalesce(to_jsonb(${expression}),'null'::jsonb); commit;`,'authenticator');
+  const started = serviceTap();
+  assert.equal(started.status,'started');
+  assert.equal(serviceTap().status,'duplicate_ignored');
+  assert.equal(ownerCall(`public.control_nfc_session('${started.session_id}','end')`).status,'ended');
+  assert.equal(serviceTap().status,'awaiting_page');
+  assert.equal(ownerCall('public.nfc_app_destination(false)').name,'reading-session-finish');
+  const logCount = () => value(`select count(*) from public.progress_logs where session_id='${session}'`);
+  const beforeNfc = logCount();
+  const finish = () => ownerCall(`public.finish_nfc_reading_session('${started.session_id}',27,false)`);
+  assert.equal(finish().status,'submitted');
+  assert.equal(finish().status,'submitted');
+  assert.equal(logCount(),beforeNfc+1);
+  assert.equal(ownerCall('public.nfc_app_destination(false)'),null);
+  const nfcContext = context();
+  assert.equal(nfcContext.current_book.current_page,27);
+  assert.equal(nfcContext.latest_progress.page,27);
+  assert.equal(nfcContext.question_mode,'progress_only');
+  return { exclusiveResearchLease:true, retryIdempotent:true, atomicProgress:true, staleProgressRejected:true,
+    nativeNfcStartRecoveryAndFinish:true, nativeNfcProgressLoggedOnce:true };
 }
