@@ -308,7 +308,7 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
       oldTimeline.querySelector('[data-timeline-focal]')?.dataset.timelineFocal === focal?.dataset.timelineFocal) {
       timeline.scrollLeft = timelinePosition;
     } else if (focal) {
-      timeline.scrollLeft = focal.offsetLeft - (timeline.clientWidth - focal.offsetWidth) / 2;
+      timeline.scrollLeft = focal.offsetLeft;
     }
   }
   activationRoot.querySelectorAll('img:not(.cover-image):not(.award-logo-image)').forEach(image => image.addEventListener('error', () => { image.hidden = true; }, { once: true }));
@@ -883,14 +883,6 @@ app.addEventListener('click', async event => {
     const dependency_id=journeyOverride.dataset.journeyOverride;
     const warning=(journeyDetail?.reading_order || journeyDetail?.order_warnings)?.find(item=>item.id===dependency_id);
     if(warning) confirmJourneyOrder([warning],()=>mutateJourney(journeyOverride,path=>changeThematicPath(path,'acknowledge',{dependency_id})));
-    return;
-  }
-  const timelineScroll=target.closest('[data-timeline-scroll]');
-  if(timelineScroll) {
-    const timeline=timelineScroll.closest('.home-journey').querySelector('[data-journey-timeline]');
-    const direction=Number(timelineScroll.dataset.timelineScroll);
-    timeline.scrollBy({left:direction*Math.max(150,timeline.clientWidth*.65),
-      behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
     return;
   }
   const journeyWishlist=target.closest('[data-journey-wishlist]');

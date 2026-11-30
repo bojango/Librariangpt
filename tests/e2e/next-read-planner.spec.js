@@ -181,9 +181,11 @@ for (const theme of ['reading-room','terminal']) {
       entry(1,'Thunderhead','Douglas Preston, Lincoln Child','thunderhead','completed','Owned','The expedition that started the journey.',{personal_rating:4.5,goodreads_rating:4.09}),
       entry(2,'The Lost City of the Monkey God','Douglas Preston','monkey-god','completed','Owned','A real expedition into the Honduran rainforest.',{personal_rating:4.75,fiction_nonfiction:'Nonfiction'}),
       entry(3,'The Codex','Douglas Preston','the-codex','current','Owned','A fictional expedition through a familiar landscape.',{current_page:218,total_pages:404}),
-      entry(4,'The Lost City of Z','David Grann','lost-city-z','upcoming','On Order','An historical investigation into an expedition that vanished.',{compatibility:9.1,fiction_nonfiction:'Nonfiction'}),
+      entry(4,'The Lost City of Z','David Grann','lost-city-z','upcoming','Owned','An historical investigation into an expedition that vanished.',{compatibility:9.4,fiction_nonfiction:'Nonfiction'}),
       entry(5,'Riptide','Douglas Preston, Lincoln Child','riptide','upcoming','Owned','A high-tech island excavation in the service of an old mystery.',{compatibility:8.8}),
-      entry(6,'Tyrannosaur Canyon','Douglas Preston','tyrannosaur','upcoming','Owned','A fossil discovery widens the journey into palaeontology.',{compatibility:8.4}),
+      entry(6,'Tyrannosaur Canyon','Douglas Preston','tyrannosaur','upcoming','Owned','A fossil discovery widens the journey into palaeontology.'),
+      entry(7,'Ordered expedition','Fixture Author','','upcoming','On Order','An order that has not arrived.'),
+      entry(8,'Borrowed expedition','Fixture Author','','upcoming','Borrowed','A borrowed copy.',{overall_status:'Wishlist'}),
       ...Array.from({length:10},(_,index)=>entry(index+11,
         index===2?'Field Notes and Expedition Diaries from a Remarkably Long Journey Through the Whole of Central America':`Expedition archive, volume ${index+1}`,
         'Fixture Author','','upcoming',null,'A controlled large-journey placeholder.'))
@@ -216,15 +218,29 @@ for (const theme of ['reading-room','terminal']) {
       authors:'Fixture Author',match_score_10:8.5,why_recommended:'A controlled recommendation fixture.'}]});
     const timeline = page.getByRole('region',{name:'Browse reading journey'});
     const home = page.getByRole('region',{name:'Reading Journey',exact:true});
+    const stop = title => home.locator('.journey-stop').filter({has:page.getByRole('link',{name:title,exact:true})});
+    const detailBook = title => page.locator('.collection-book').filter({has:page.getByRole('heading',{name:title,exact:true})});
     await expect(home.getByText('218 of 404 pages')).toBeVisible();
-    await expect(home.getByText('Goodreads 4.09/5')).toHaveCount(1);
+    await expect(home.getByText('Goodreads',{exact:false})).toHaveCount(0);
+    await expect(home.getByText('Your rating 4.5/5')).toHaveCount(1);
+    await expect(home.getByRole('button',{name:/Scroll to/})).toHaveCount(0);
     await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
     expect(await timeline.evaluate(node=>node.scrollWidth>node.clientWidth)).toBe(true);
-    const visibleFocal = await timeline.evaluate(node=>{
+    const start = await timeline.evaluate(node=>{
       const focal = node.querySelector('[data-timeline-focal]');
-      return focal.offsetLeft>=node.scrollLeft && focal.offsetLeft+focal.offsetWidth<=node.scrollLeft+node.clientWidth;
+      return {actual:node.scrollLeft, expected:Math.min(focal.offsetLeft,node.scrollWidth-node.clientWidth)};
     });
-    expect(visibleFocal).toBe(true);
+    expect(start.actual).toBeGreaterThan(0);
+    expect(start.actual).toBeCloseTo(start.expected,0);
+    await expect(timeline).toHaveCSS('scrollbar-width','none');
+    expect(await timeline.evaluate(node=>getComputedStyle(node,'::-webkit-scrollbar').display)).toBe('none');
+    await expect(home.getByRole('link',{name:'The Codex',exact:true})).toHaveCSS('text-decoration-line','none');
+    await expect(stop('The Lost City of Z').getByText('9.4/10 compatibility')).toHaveCount(1);
+    await expect(stop('Tyrannosaur Canyon').getByText('Assessment pending')).toHaveCount(1);
+    for (const [title,status] of [['The Lost City of Z','Owned'],['Ordered expedition','On Order'],['Borrowed expedition','Borrowed']]) {
+      await expect(stop(title).locator('.journey-stop-state')).toHaveText(status);
+      await expect(page.locator('.upnext-card').filter({has:page.getByRole('heading',{name:title,exact:true})}).locator('[title="Availability"]')).toHaveText(status);
+    }
     await expect(home.locator('.journey-stop-copy a').filter({hasText:'Field Notes and Expedition Diaries'})).toHaveCount(1);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
     expect(calls.filter(call=>call.name==='read_thematic_paths')).toHaveLength(1);
@@ -265,20 +281,35 @@ for (const theme of ['reading-room','terminal']) {
       const timelineBox = await timeline.boundingBox();
       expect(timelineBox.width).toBeLessThanOrEqual(390);
     }
-    if (testInfo.project.name==='desktop') {
-      await page.setViewportSize({width:1440,height:1080});
-      await timeline.evaluate(node=>{node.scrollLeft=0;});
-    }
     await home.evaluate(node=>{
       const dock=document.querySelector('.bottom-nav').getBoundingClientRect();
       const top=innerWidth<=450 ? 90 : Math.min(innerHeight-node.offsetHeight-20,Math.max(100,dock.bottom+15));
       window.scrollTo(0,window.scrollY+node.getBoundingClientRect().top-top);
     });
     await home.screenshot({path:testInfo.outputPath(`home-journey-${theme}.png`),animations:'disabled',scale:'css'});
-    await home.getByRole('button',{name:'Scroll to later books'}).click();
-    await expect.poll(()=>timeline.evaluate(node=>node.scrollLeft)).toBeGreaterThan(80);
+    await timeline.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(()=>timeline.evaluate(node=>node.scrollLeft)).toBeLessThan(start.actual);
+    const earlier = await timeline.evaluate(node=>node.scrollLeft);
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(()=>timeline.evaluate(node=>node.scrollLeft)).toBeGreaterThan(earlier);
+    await timeline.evaluate(node=>{node.scrollLeft=0; node.blur();});
+    await expect(stop('Thunderhead')).toBeInViewport();
+    await home.screenshot({path:testInfo.outputPath(`home-completed-${theme}.png`),animations:'disabled',scale:'css'});
+    await timeline.evaluate(node=>{
+      node.scrollLeft=node.querySelector('[data-timeline-focal]').nextElementSibling.offsetLeft;
+    });
+    await expect(stop('Tyrannosaur Canyon')).toBeInViewport();
+    await home.screenshot({path:testInfo.outputPath(`home-upcoming-${theme}.png`),animations:'disabled',scale:'css'});
     await home.getByRole('link',{name:'View journey'}).click();
     await expect(page.getByRole('heading',{name:journey.title,level:1})).toBeVisible();
+    await expect(detailBook('The Lost City of Z').getByText('Owned',{exact:true})).toBeVisible();
+    await expect(detailBook('The Lost City of Z').getByText('Available to read')).toBeVisible();
+    await expect(detailBook('The Lost City of Z').getByText('9.4/10 compatibility')).toBeVisible();
+    await expect(detailBook('Ordered expedition').getByText('On Order',{exact:true})).toBeVisible();
+    await expect(detailBook('Borrowed expedition').getByText('Borrowed',{exact:true})).toBeVisible();
+    await expect(detailBook('Tyrannosaur Canyon').getByText('Assessment pending')).toBeVisible();
+    await detailBook('The Lost City of Z').screenshot({path:testInfo.outputPath(`journey-detail-status-${theme}.png`),animations:'disabled',scale:'css'});
     await expect(page.getByText('Proposed position', {exact:false})).toContainText('Riptide');
     await expect(page.getByText('Reader-pinned')).toBeVisible();
     await page.getByText('Automatic ordering history').click();
@@ -296,9 +327,11 @@ for (const theme of ['reading-room','terminal']) {
     journey.timeline.outside_current=true;
     entries[2].book.reading_state='completed';
     entries[2].book.completed=true;
+    entries[5].book.compatibility=8.4;
     await page.reload();
     await expect(home.getByText('You’re currently reading outside this journey.')).toBeVisible();
     await expect(home.locator('[data-timeline-focal]')).toContainText('The Lost City of Z');
+    await expect(stop('Tyrannosaur Canyon').getByText('8.4/10 compatibility')).toHaveCount(1);
     expect(errors).toEqual([]);
   });
 }

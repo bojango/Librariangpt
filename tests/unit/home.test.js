@@ -131,9 +131,10 @@ test('Up Next card metadata uses canonical public rating and omits missing value
   assert.match(upNextMetadata({ ...row, public_rating_provider: 'Open Library' }, { detailed: true }), /4\.2 Open Library/);
   assert.doesNotMatch(upNextMetadata({ ...row, public_rating_5: null }), /rating/);
   assert.doesNotMatch(upNextMetadata({ ...row, public_rating_5: 0 }), /rating/);
-  assert.equal(upNextOwnership({ ownership_status: 'On Order' }), 'On order');
+  assert.equal(upNextOwnership({ ownership_status: 'On Order' }), 'On Order');
+  assert.equal(upNextOwnership({ overall_status: 'Wishlist', ownership_status: 'Borrowed' }), 'Borrowed');
   assert.equal(upNextOwnership({ overall_status: 'Wishlist', ownership_status: 'Not Owned' }), 'Wishlist');
-  assert.equal(upNextOwnership({ ownership_status: 'Not Owned' }), 'Not owned');
+  assert.equal(upNextOwnership({ ownership_status: 'Not Owned' }), 'Not Owned');
 });
 
 test('Up Next details distinguish assessed compatibility, an unknown assessment and the earlier prediction', () => {
