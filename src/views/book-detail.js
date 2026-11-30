@@ -8,6 +8,7 @@ import { awardsSection } from '../features/accolades.js';
 import { uiCopyHtml } from '../ui/copy.js';
 import { bookReadingTime, durationHms } from '../utils/reading-time.js';
 import { canQueueBook } from '../features/up-next.js';
+import { confirmedSectionLabel } from '../features/chapter-map.js';
 
 const cover = book => baseCover(book, '', { eager: true, high: true });
 
@@ -134,8 +135,7 @@ export function bookDetailView(state) {
   const recommendation = detail.recommendation;
   const tags = [book.primary_genre, book.edition_format].filter(Boolean);
   const synopsis = shortSynopsis(book.synopsis || 'Synopsis not available yet.');
-  const chapterRow = state.chapters.find(row => row.id === book.id);
-  const chapter = chapterRow?.current_chapter_title || (chapterRow?.current_chapter_number ? `Chapter ${chapterRow.current_chapter_number}` : '');
+  const chapter = confirmedSectionLabel(book, state.chapters);
   const review = book.review_notes || book.user_review || '';
   const classification = String(book.fiction_nonfiction || '').trim() || 'Book';
   const originalYear = Number(book.original_publication_year);

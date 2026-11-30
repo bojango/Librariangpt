@@ -60,7 +60,8 @@ try {
     assert.equal(response.status,200,path);
     assert.ok((await response.arrayBuffer()).byteLength>0,path);
   }
-  for (const path of ['docs/phase-3e-release-readiness.md','supabase/operations/phase-3e-baseline.sql']) {
+  for (const path of ['docs/phase-3e-release-readiness.md','supabase/operations/phase-3e-baseline.sql',
+    'docs/phase-4a-release-runbook.md','supabase/operations/phase-4a-baseline.sql']) {
     assert.equal((await fetch(new URL(path,root))).status,404);
   }
   const browsers=[];

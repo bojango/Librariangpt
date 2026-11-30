@@ -50,6 +50,57 @@ test('read token returns only the canonical snapshot and cannot select a user', 
   assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow');
 });
 
+const current = {
+  current_book: { book_id: BOOK_ID, current_edition_id: 'edition-a', current_page: 120, total_pages: 300 },
+  active_session: { session_id: 'session-a', edition_id: 'edition-a' },
+  latest_progress: { id: 42 }, pages_since_last_checkin: 28, last_checkin: null,
+};
+
+function readBridge(deps, action = 'snapshot') {
+  return handleBridgeRequest(new Request(`https://example.test/bridge?action=${action}&token=${READ_TOKEN}`), dependencies(deps));
+}
+
+test('snapshot automatically selects confirmed narrative or contextual feedback while retaining progress', async () => {
+  const narrative = {
+    ...current, contract_version: 1, question_mode: 'confirmed_narrative', discussion_opportunity: true,
+    recent_milestones: [{ id: 'clue', fact: 'A blue key was discovered.' }],
+    previously_discussed: [{ id: 'letter', fact: 'A letter was found.' }],
+    previous_feedback: [{ summary: 'The reader enjoyed the investigation.' }],
+  };
+  const readSnapshot = async () => ({ state: current, recent_feedback: [{ id: 'existing' }] });
+  const primary = (await body(await readBridge({ readSnapshot, readNarrativeContext: async () => narrative }))).snapshot;
+  assert.deepEqual(primary.state, current);
+  assert.deepEqual(primary.recent_feedback, [{ id: 'existing' }]);
+  assert.deepEqual(primary.checkin_context, narrative);
+  const feedback = (await body(await readBridge({ readSnapshot,
+    readNarrativeContext: async () => ({ ...narrative, question_mode: 'contextual_feedback', discussion_opportunity: false }),
+  }))).snapshot;
+  assert.equal(feedback.checkin_context.question_mode, 'contextual_feedback');
+  assert.deepEqual(feedback.checkin_context.previous_feedback, narrative.previous_feedback);
+  assert.deepEqual(feedback.checkin_context.recent_milestones, []);
+  assert.deepEqual(feedback.checkin_context.previously_discussed, []);
+});
+
+test('missing, stale, failed or slow optional context returns the same progress snapshot', async () => {
+  let aborted = false;
+  const readSnapshot = async () => ({ state: current, current_chapter: null });
+  const delayed = signal => new Promise(() => signal.addEventListener('abort', () => { aborted = true; }, { once: true }));
+  const available = { ...current, contract_version: 1, question_mode: 'confirmed_narrative', discussion_opportunity: true,
+    recent_milestones: [{ fact: 'Do not use after a state change.' }] };
+  for (const readNarrativeContext of [undefined, async () => { throw new Error('missing RPC'); }, delayed,
+    async () => ({ ...available, current_book: { ...current.current_book, current_edition_id: 'edition-b' } }),
+    async () => ({ ...available, latest_progress: { id: 43 } }),
+    async () => ({ ...available, question_mode: 'contextual_feedback', previous_feedback: [] }),
+    async () => ({ ...available, question_mode: 'progress_only' })]) {
+    const response = await readBridge({ readSnapshot, readNarrativeContext, contextTimeoutMs: 5 });
+    assert.equal(response.status, 200);
+    const { snapshot } = await body(response);
+    assert.deepEqual(snapshot, { state: current, current_chapter: null,
+      checkin_context: { contract_version: 1, question_mode: 'progress_only', discussion_opportunity: false } });
+  }
+  assert.equal(aborted, true);
+});
+
 test('read and write tokens are not interchangeable', async () => {
   let writes = 0;
   const deps = dependencies({ saveNote: async () => { writes += 1; return { ok: true }; } });
@@ -231,7 +282,8 @@ test('health requires the read token, returns no snapshot content, and never wri
   let reads = 0;
   let writes = 0;
   const deps = dependencies({
-    readSnapshot: async () => { reads += 1; return { secret_snapshot_field: 'must-not-leak' }; },
+    readSnapshot: async () => { reads += 1; return { secret_snapshot_field: 'must-not-leak', state: current }; },
+    readNarrativeContext: async () => { assert.fail('Health must never request optional context'); },
     saveNote: async () => { writes += 1; return { ok: true }; },
   });
   const valid = await handleBridgeRequest(new Request(`https://example.test/bridge?action=health&token=${READ_TOKEN}`), deps);

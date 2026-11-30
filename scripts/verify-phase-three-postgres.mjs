@@ -8,12 +8,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const [bin, archive, applyFile, jwtFixture, previousApplyFile] = process.argv.slice(2);
 assert.ok(bin && archive && applyFile && jwtFixture && previousApplyFile,
-  'Usage: node scripts/verify-phase-three-postgres.mjs <PostgreSQL bin> <archive> <apply SQL> <JWT fixture library> <previous approved apply SQL|--phase3e>');
+  'Usage: node scripts/verify-phase-three-postgres.mjs <PostgreSQL bin> <archive> <apply SQL> <JWT fixture library> <previous approved apply SQL|--phase3e|--phase4a>');
 const phase3e = previousApplyFile === '--phase3e';
+const phase4a = previousApplyFile === '--phase4a';
 const fixtureLibrary = (await realpath(jwtFixture)).replaceAll('\\','/');
 assert.ok(!/['\r\n,]/.test(fixtureLibrary), 'Use a fixture library path without configuration delimiters');
 const executable = name => resolve(bin, name + (process.platform === 'win32' ? '.exe' : ''));
-const root = resolve(phase3e ? 'output/phase3e-rehearsal' : 'output/phase3-release-private');
+const root = resolve(phase4a ? 'output/phase4a-rehearsal' : phase3e ? 'output/phase3e-rehearsal' : 'output/phase3-release-private');
 await mkdir(root, { recursive: true });
 const work = await mkdtemp(join(root, 'isolated-'));
 const data = join(work, 'db');
@@ -494,7 +495,79 @@ try {
     assert.notEqual(denial.status,0);
     assert.match(denial.stderr,/permission denied to set parameter/);
   }
-  if (phase3e) {
+  if (phase4a) {
+    const migration = await readFile(applyFile,'utf8');
+    const fixture = await readFile('tests/fixtures/phase4a-narrative.sql','utf8');
+    const packaged = migration.startsWith('\\set ON_ERROR_STOP');
+    if (psql("select to_regclass('private.librarian_discovery_work') is null")==='t') {
+      const phase3eMigration = await readFile('supabase/migrations/20261130092923_phase3e_proactive_librarian.sql','utf8');
+      migrate('set role postgres;\n'+phase3eMigration);
+      migrate(`set role postgres; insert into supabase_migrations.schema_migrations(version,name,statements)
+        values('20261130092923','phase3e_proactive_librarian','{}') on conflict do nothing;`);
+    }
+    const releaseState = () => psql('',['-f','supabase/operations/verify-phase-4a.sql']).split('\n').map(JSON.parse);
+    const [before,...protectedBefore] = releaseState();
+    const runMigration = sql => migrate('set role postgres;\n'+sql);
+    const beforeSchema = catalogue();
+    assert.equal(before.phase4a_count,0);
+    if (packaged) {
+      runMigration(migration.replace(/commit;\s*$/i,'rollback;'));
+      assert.deepEqual(releaseState(),[before,...protectedBefore]);
+      assert.deepEqual(catalogue(),beforeSchema);
+    }
+    const startedAt = performance.now();
+    runMigration(migration);
+    const applyMs = Math.round(performance.now()-startedAt);
+    const [after,...protectedAfter] = releaseState();
+    assert.deepEqual(protectedAfter,protectedBefore);
+    assert.equal(after.existing_routines_fingerprint,before.existing_routines_fingerprint);
+    assert.equal(after.narrative_table_count,9);
+    assert.equal(after.narrative_tables_with_rls,after.narrative_table_count);
+    assert.equal(after.private_table_grants,0);
+    assert.equal(after.private_function_grants,0);
+    assert.equal(after.browser_chapter_rows,false);
+    assert.equal(after.service_chapter_rows,true);
+    assert.equal(after.anon_optional_bridge,false);
+    assert.equal(after.browser_optional_bridge,false);
+    assert.equal(after.service_optional_bridge,true);
+    if (packaged) {
+      assert.equal(after.phase4a_count,1);
+      assert.equal(after.registry_count,before.registry_count+1);
+      const duplicate = attemptSql('set role postgres;\n'+migration,'phase_three_deployer');
+      assert.notEqual(duplicate.status,0);
+      assert.match(duplicate.stderr,/Phase 4A is already installed or partly applied/);
+    }
+    if (!schemaOnly) psql(await readFile('tests/fixtures/phase4a-historical-review.sql','utf8'));
+    psql(fixture);
+    psql(await readFile('tests/fixtures/phase4a-section-confirmation.sql','utf8'));
+    const fixtureOwner = getOwner();
+    const ownerView = browserValue(fixtureOwner,`select jsonb_build_object('rows',count(*),'exposed',count(*) filter (
+      where current_chapter_title is not null and current_chapter_title !~ '^(Chapter( [0-9]+)?|Part|Introduction|Prologue|Epilogue|Appendix|Section)$'))
+      from public.v_library_chapters`);
+    assert.equal(ownerView.exposed,0);
+    const foreignView = browserValue('a4000000-0000-4000-8000-000000000002',`select to_jsonb(count(*)) from public.v_library_chapters`);
+    assert.equal(foreignView,0);
+    const grants = value(`select jsonb_build_object(
+      'browser_raw',has_table_privilege('authenticated','public.edition_chapters','SELECT'),
+      'anon_raw',has_table_privilege('anon','public.edition_chapters','SELECT'),
+      'browser_context',has_function_privilege('authenticated','private.reading_checkin_narrative_context(uuid)','EXECUTE'),
+      'browser_optional_bridge',has_function_privilege('authenticated','public.reading_checkin_bridge_narrative_context()','EXECUTE'),
+      'service_raw_facts',has_table_privilege('service_role','private.narrative_developments','SELECT'),
+      'service_legacy_snapshot',has_function_privilege('service_role','public.reading_checkin_snapshot(uuid)','EXECUTE'))`);
+    assert.deepEqual(grants,{browser_raw:false,anon_raw:false,browser_context:false,browser_optional_bridge:false,service_raw_facts:false,service_legacy_snapshot:true});
+    const elevation = attemptSql(`set role postgres; select private.reading_checkin_narrative_context('${fixtureOwner}');`,'phase_three_deployer');
+    assert.match(elevation.stderr,/Trusted Librarian connector required/);
+    const bridge = psql(`begin; set local role service_role; select (public.reading_checkin_bridge_snapshot() ? 'state'); rollback;`,[],'authenticator');
+    assert.equal(bridge,'t');
+    const optionalBridge = psql(`begin; set local role service_role;
+      select public.reading_checkin_bridge_narrative_context()->>'question_mode'; rollback;`,[],'authenticator');
+    assert.equal(optionalBridge,'progress_only');
+    const testConcurrency = (await import('./verify-phase-four-concurrency.mjs')).verifyPhaseFourConcurrency;
+    const concurrency = await testConcurrency({psql,value,concurrent,fixtureOwner});
+    console.log(JSON.stringify({schemaOnly,applyMs,packaged,rollbackRehearsed:packaged,protectedRelations:protectedAfter.length,
+      databaseRelease:after,historicalFeedbackReplayed:!schemaOnly,sectionConfirmationReplayed:true,restrictions,ownerView,foreignView,
+      grants,concurrency},null,2));
+  } else if (phase3e) {
     assert.equal(schemaOnly,false,'Phase 3E release rehearsal requires the populated production backup');
     const owner = getOwner();
     assert.match(owner, /^[0-9a-f-]{36}$/);

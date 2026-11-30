@@ -60,19 +60,22 @@ Deno.serve(async (request: Request) => {
     admin = createClient(url, service, { auth: { persistSession: false, autoRefreshToken: false } });
 
     const query = await admin.from('v_library').select(
-      'id,title,language,current_page,total_pages,display_edition_id,isbn10,isbn13,publisher,imprint,edition_year,edition_page_count,open_library_edition_id,open_library_work_id',
+      'id,title,language,total_pages,display_edition_id,isbn10,isbn13,publisher,imprint,edition_year,edition_page_count,open_library_edition_id,open_library_work_id',
     ).eq('id', bookId).single();
     if (query.error || !query.data) return json({ error: 'Book not found' }, 404);
     const book = query.data;
     if (!book.display_edition_id) return json({ error: 'No displayed edition' }, 400);
     attemptedEditionId = book.display_edition_id;
 
-    const existing = await admin.from('edition_chapters').select('*').eq('edition_id', attemptedEditionId).order('sequence_no');
-    if (!force && (existing.data?.length || 0) > 0) {
-      const current = (existing.data || []).filter((row: any) => book.current_page != null && row.start_page <= book.current_page)
-        .sort((left: any, right: any) => right.start_page - left.start_page || right.level - left.level)[0] || null;
-      return json({ ok: true, cached: true, imported: existing.data?.length || 0, current_chapter: current });
+    const existing = await admin.from('edition_chapters').select('id,source,verified').eq('edition_id', attemptedEditionId);
+    if (existing.error) throw existing.error;
+    const cached: { source: string; verified: boolean }[] = existing.data || [];
+    if (cached.length && (!force || cached.some(row => row.verified || row.source === 'narrative_research'))) {
+      return json({ ok: true, cached: true, imported: cached.length });
     }
+    // Generation 132 clients may still call this endpoint during the upgrade.
+    // Only an explicit research request may contact the provider.
+    if (body?.research !== true) return json({ ok: true, imported: 0, status: 'research_required' });
 
     let openLibraryEditionId = book.open_library_edition_id || null;
     const isbn = book.isbn13 || book.isbn10;
@@ -98,7 +101,7 @@ Deno.serve(async (request: Request) => {
       if (exactToc.usable) {
         const rows = chapterRows(exactToc.rows, { editionId: attemptedEditionId, sourceEditionId: openLibraryEditionId });
         if (force) await admin.from('edition_chapters').delete().eq('edition_id', attemptedEditionId).eq('source', 'open_library');
-        const inserted = await admin.from('edition_chapters').upsert(rows, { onConflict: 'edition_id,sequence_no' }).select('*');
+        const inserted = await admin.from('edition_chapters').upsert(rows, { onConflict: 'edition_id,sequence_no', ignoreDuplicates: true });
         if (inserted.error) throw inserted.error;
         const status = rows.length < exactToc.tocCount ? 'partial' : 'available';
         await admin.from('editions').update({
@@ -110,9 +113,7 @@ Deno.serve(async (request: Request) => {
           imported_row_count: rows.length, matching_reason: 'exact_edition',
         });
         await log(status, { imported_row_count: rows.length, matching_reason: 'exact_edition' });
-        const current = rows.filter((row: any) => book.current_page != null && row.start_page <= book.current_page)
-          .sort((left: any, right: any) => right.start_page - left.start_page || right.level - left.level)[0] || null;
-        return json({ ok: true, imported: rows.length, status, current_chapter: current });
+        return json({ ok: true, imported: rows.length, status });
       }
       await log('exact_no_toc', {
         requested_open_library_edition_id: openLibraryEditionId, exact_edition_page_count: book.edition_page_count || book.total_pages,
@@ -146,7 +147,7 @@ Deno.serve(async (request: Request) => {
       const sourceEditionId = editionId(selection.candidate)!;
       const rows = chapterRows(selection.rows, { editionId: attemptedEditionId, sourceEditionId });
       if (force) await admin.from('edition_chapters').delete().eq('edition_id', attemptedEditionId).eq('source', 'open_library');
-      const inserted = await admin.from('edition_chapters').upsert(rows, { onConflict: 'edition_id,sequence_no' }).select('*');
+      const inserted = await admin.from('edition_chapters').upsert(rows, { onConflict: 'edition_id,sequence_no', ignoreDuplicates: true });
       if (inserted.error) throw inserted.error;
       const sourceTocCount = Array.isArray(selection.candidate.table_of_contents) ? selection.candidate.table_of_contents.length : selection.rows.length;
       const status = rows.length < sourceTocCount ? 'partial' : 'available';
@@ -162,9 +163,7 @@ Deno.serve(async (request: Request) => {
         matching_reason: selection.matchingReason,
       });
       await log(status, { imported_row_count: rows.length, matching_reason: selection.matchingReason });
-      const current = rows.filter((row: any) => book.current_page != null && row.start_page <= book.current_page)
-        .sort((left: any, right: any) => right.start_page - left.start_page || right.level - left.level)[0] || null;
-      return json({ ok: true, imported: rows.length, status, current_chapter: current });
+      return json({ ok: true, imported: rows.length, status });
     }
 
     await log('alternate_no_safe_match', {

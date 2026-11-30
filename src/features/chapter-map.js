@@ -1,5 +1,13 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+export function confirmedSectionLabel(book, chapters) {
+  if (book.overall_status !== 'Currently Reading') return '';
+  const row = chapters.find(chapter => chapter.id === book.id && chapter.chapter_encounter_verified === true
+    && chapter.current_page === book.current_page && chapter.current_edition_id === book.current_edition_id);
+  const label = row?.current_chapter_title || '';
+  return /^(Chapter( [0-9]{1,4})?|Part|Introduction|Prologue|Epilogue|Appendix|Section)$/.test(label) ? `Completed ${label}` : '';
+}
+
 export const CHAPTER_MAP_NOT_FOUND_COOLDOWN_MS = 30 * DAY_MS;
 export const CHAPTER_MAP_FAILED_COOLDOWN_MS = DAY_MS;
 

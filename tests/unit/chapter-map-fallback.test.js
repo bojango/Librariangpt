@@ -73,4 +73,7 @@ test('chapter fallback telemetry code never adds chapter or TOC text to metadata
   const metadataObjects = [...source.matchAll(/await log\([\s\S]*?\);/g)].map(match => match[0]).join('\n');
   assert.ok(metadataObjects.length > 0);
   assert.doesNotMatch(metadataObjects, /chapter_title|table_of_contents|\.title/);
+  assert.doesNotMatch(source, /current_chapter:|\.select\('\*'\)/);
+  const optIn = source.indexOf("if (body?.research !== true) return json({ ok: true, imported: 0, status: 'research_required' })");
+  assert.ok(optIn>0 && optIn<source.indexOf('let openLibraryEditionId'));
 });
