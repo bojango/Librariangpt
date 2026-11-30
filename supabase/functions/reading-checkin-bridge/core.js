@@ -15,6 +15,8 @@ const OPTIONS_HEADERS = Object.freeze({
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const encoder = new TextEncoder();
 const BRIDGE_VERSION = 2;
+const CONTEXT_TIMEOUT_MS = 750;
+const PROGRESS_ONLY = Object.freeze({ contract_version: 1, question_mode: 'progress_only', discussion_opportunity: false });
 const SAFE_NOTE_ERRORS = new Set([
   'note_required', 'note_too_long', 'invalid_book', 'invalid_page', 'invalid_progress',
   'invalid_chapter', 'book_not_currently_reading', 'active_session_unavailable', 'stale_progress',
@@ -133,6 +135,37 @@ function notePayload(input) {
   };
 }
 
+async function checkinContext(state, dependencies) {
+  if (!state?.current_book?.book_id || !state.active_session?.session_id || !dependencies.readNarrativeContext) return PROGRESS_ONLY;
+  const controller = new AbortController();
+  let timer;
+  try {
+    const timeout = new Promise(resolve => {
+      timer = setTimeout(() => { resolve(null); controller.abort(); }, dependencies.contextTimeoutMs ?? CONTEXT_TIMEOUT_MS);
+    });
+    const context = await Promise.race([timeout, dependencies.readNarrativeContext(controller.signal)]);
+    if (context?.contract_version !== 1
+      || context.current_book?.book_id !== state.current_book.book_id
+      || context.current_book?.current_edition_id !== state.current_book.current_edition_id
+      || context.current_book?.current_page !== state.current_book.current_page
+      || context.current_book?.total_pages !== state.current_book.total_pages
+      || context.active_session?.session_id !== state.active_session.session_id
+      || context.active_session?.edition_id !== state.active_session.edition_id
+      || context.latest_progress?.id !== state.latest_progress?.id
+      || (context.last_checkin_at ?? null) !== (state.last_checkin?.occurred_at ?? null)) return PROGRESS_ONLY;
+    if (context.question_mode === 'confirmed_narrative' && context.discussion_opportunity === true
+        && Array.isArray(context.recent_milestones) && context.recent_milestones.length) return context;
+    if (context.question_mode === 'contextual_feedback' && Array.isArray(context.previous_feedback) && context.previous_feedback.length) {
+      return { ...context, recent_milestones: [], previously_discussed: [], confirmed_section: null, taste_dimensions: [] };
+    }
+  } catch {
+    // A missing or failed optional capability must not affect normal delivery.
+  } finally {
+    clearTimeout(timer);
+  }
+  return PROGRESS_ONLY;
+}
+
 export async function handleBridgeRequest(request, dependencies) {
   const clock = dependencies.now || (() => performance.now());
   const startedAt = clock();
@@ -184,8 +217,9 @@ export async function handleBridgeRequest(request, dependencies) {
     if (action === 'snapshot') {
       const snapshot = await dependencies.readSnapshot();
       if (!snapshot) throw new Error('snapshot_unavailable');
+      const result = snapshot.state ? { ...snapshot, checkin_context: await checkinContext(snapshot.state, dependencies) } : snapshot;
       await logEvent({ action, outcome: 'success', httpStatus: 200 });
-      return json({ ok: true, snapshot, bridge_version: BRIDGE_VERSION });
+      return json({ ok: true, snapshot: result, bridge_version: BRIDGE_VERSION });
     }
 
     if (action === 'health') {

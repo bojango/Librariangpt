@@ -64,11 +64,21 @@ test('library reads overlap a slow planner while queue reads remain ordered', as
 test('a failed startup read offers retry and never presents the claim form', async ({ page }) => {
   await mockApp(page);
   let libraryReads = 0;
-  await page.route('**/rest/v1/v_library?*', route => {
+  let releaseRecovery;
+  const recovery = new Promise(resolve => { releaseRecovery = resolve; });
+  await page.route('**/rest/v1/v_library?*', async route => {
     libraryReads += 1;
+    if (libraryReads === 2) await recovery;
     return libraryReads <= 2 ? json(route, { message: 'Library temporarily unavailable' }, 503) : route.fallback();
   });
   await page.goto('/');
+  try {
+    await expect.poll(() => libraryReads).toBe(2);
+    await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Claim your library.' })).toHaveCount(0);
+  } finally {
+    releaseRecovery();
+  }
   await expect(page.getByRole('heading', { name: 'Could not load library' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Claim your library.' })).toHaveCount(0);
   await expect.poll(() => libraryReads).toBe(2);
@@ -77,7 +87,7 @@ test('a failed startup read offers retry and never presents the claim form', asy
   expect(libraryReads).toBe(3);
 });
 
-test('the initial auth notification can retry a failed signed-in bootstrap', async ({ page }) => {
+test('startup retries a failed signed-in bootstrap once before offering manual retry', async ({ page }) => {
   await mockApp(page);
   let libraryReads = 0;
   await page.route('**/rest/v1/v_library?*', route => {

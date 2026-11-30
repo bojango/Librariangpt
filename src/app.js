@@ -1401,8 +1401,11 @@ async function init() {
       const remotePreferences = await loadRemotePreferences(supabase, session.user.id);
       if (remotePreferences) { preferences = remotePreferences; applyTheme(preferences.selectedTheme, { persist: true }); applyPreferences(preferences, preferences.selectedTheme); cachePreferences(preferences); }
     } catch (error) { console.info('[Reading Room] preference sync deferred:', error?.message || error); }
-    try { await loadSnapshot(); }
-    catch { paint(errorView(libraryLoadError, { retryLibrary: true })); }
+    // Settle the one automatic recovery before exposing a manual Retry button.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try { await loadSnapshot(); break; }
+      catch { /* loadSnapshot retains the error for the startup route. */ }
+    }
     diagnostics.event('auth_bootstrap_complete', { has_library: libraryLoaded });
   } else diagnostics.event('auth_bootstrap_skipped', { reason: 'no_session' });
   await redirectPendingNfcOnStartup();
@@ -1415,8 +1418,12 @@ async function init() {
     const previousUserId = store.value.session?.user?.id || null;
     const nextUserId = nextSession?.user?.id || null;
     diagnostics.event('auth_state_change', { event_name: authEvent, previous_user_equals_new: previousUserId === nextUserId, had_user: Boolean(previousUserId), has_user: Boolean(nextUserId) });
-    // Startup already rendered the signed-out form. Keep any credentials entered before the initial notification.
-    if (authEvent === 'INITIAL_SESSION' && !previousUserId && !nextUserId) return;
+    // Startup already handled this session, including its bounded recovery.
+    if (authEvent === 'INITIAL_SESSION' && previousUserId === nextUserId) return;
+    if (nextUserId && previousUserId === nextUserId && libraryLoadError && !libraryLoaded) {
+      store.value.session = nextSession;
+      return;
+    }
     const enteringSession = !store.value.session && Boolean(nextSession);
     store.value.session = nextSession;
     if (previousUserId !== nextUserId) {

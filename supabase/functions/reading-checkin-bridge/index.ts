@@ -23,6 +23,11 @@ Deno.serve((request: Request) => handleBridgeRequest(request, {
     if (error) throw error;
     return data;
   },
+  readNarrativeContext: async (signal: AbortSignal) => {
+    const { data, error } = await database().rpc('reading_checkin_bridge_narrative_context').abortSignal(signal);
+    if (error) throw error;
+    return data;
+  },
   saveNote: async (payload: Record<string, unknown>) => {
     const { data, error } = await database().rpc('save_reading_card_note_bridge', payload);
     if (error) throw error;

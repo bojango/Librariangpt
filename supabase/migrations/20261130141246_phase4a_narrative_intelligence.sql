@@ -700,11 +700,10 @@ begin
   return 'duplicate';
 end $$;
 
-create function private.reading_checkin_narrative_context(p_owner uuid) returns jsonb
+create function private.build_reading_checkin_narrative_context(p_owner uuid) returns jsonb
 language plpgsql stable set search_path='' set timezone='UTC' as $$
 declare result jsonb;
 begin
-  perform private.recommendation_connector_check(p_owner);
   with state as materialized (select public.reading_checkin_progress_state(p_owner) j),
   position as materialized (
     select p.* from state cross join lateral private.narrative_position(p_owner,(j->'active_session'->>'session_id')::uuid) p
@@ -755,8 +754,29 @@ begin
       (j->'last_checkin'->>'occurred_at')::timestamptz<=statement_timestamp()-interval '24 hours',true))
   into result from state left join position p on true
   left join lateral private.current_narrative_publication(p.edition_id) pub on true;
+  result:=result||jsonb_build_object('question_mode',case
+    when (result->>'discussion_opportunity')::boolean then 'confirmed_narrative'
+    when jsonb_array_length(result->'previous_feedback')>0 then 'contextual_feedback'
+    else 'progress_only' end);
   return result||jsonb_build_object('context_revision',private.recommendation_hash(result));
 end $$;
+
+create function private.reading_checkin_narrative_context(p_owner uuid) returns jsonb
+language plpgsql stable set search_path='' as $$
+begin
+  perform private.recommendation_connector_check(p_owner);
+  return private.build_reading_checkin_narrative_context(p_owner);
+end $$;
+
+-- Separate optional read for the bridge. Base progress remains independently
+-- available if this capability is missing, slow or fails.
+create function public.reading_checkin_bridge_narrative_context() returns jsonb
+language sql stable security definer set search_path='' as $$
+  select private.build_reading_checkin_narrative_context(a.owner_user_id)
+  from private.app_state a where a.singleton and a.owner_user_id is not null;
+$$;
+revoke all on function public.reading_checkin_bridge_narrative_context() from public,anon,authenticated,service_role;
+grant execute on function public.reading_checkin_bridge_narrative_context() to service_role;
 
 -- The browser can read a generic completed-section label for its own active book.
 -- Raw titles, sources and rows remain outside the browser's database grants.

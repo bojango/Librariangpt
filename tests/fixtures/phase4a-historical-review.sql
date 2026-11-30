@@ -75,6 +75,7 @@ begin
     assert not (context->>'discussion_opportunity')::boolean;
     if (context->'current_book'->>'current_page')::integer>=164 then
       assert context->'open_reactions'->0->>'summary' like '%wants more%';
+      assert context->>'question_mode'='contextual_feedback';
     end if;
   end if;
   assert (select count(*) from public.reading_feedback where user_id=u)=original_feedback;

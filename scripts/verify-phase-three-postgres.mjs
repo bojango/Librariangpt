@@ -516,13 +516,17 @@ try {
       'browser_raw',has_table_privilege('authenticated','public.edition_chapters','SELECT'),
       'anon_raw',has_table_privilege('anon','public.edition_chapters','SELECT'),
       'browser_context',has_function_privilege('authenticated','private.reading_checkin_narrative_context(uuid)','EXECUTE'),
+      'browser_optional_bridge',has_function_privilege('authenticated','public.reading_checkin_bridge_narrative_context()','EXECUTE'),
       'service_raw_facts',has_table_privilege('service_role','private.narrative_developments','SELECT'),
       'service_legacy_snapshot',has_function_privilege('service_role','public.reading_checkin_snapshot(uuid)','EXECUTE'))`);
-    assert.deepEqual(grants,{browser_raw:false,anon_raw:false,browser_context:false,service_raw_facts:false,service_legacy_snapshot:true});
+    assert.deepEqual(grants,{browser_raw:false,anon_raw:false,browser_context:false,browser_optional_bridge:false,service_raw_facts:false,service_legacy_snapshot:true});
     const elevation = attemptSql(`set role postgres; select private.reading_checkin_narrative_context('${fixtureOwner}');`,'phase_three_deployer');
     assert.match(elevation.stderr,/Trusted Librarian connector required/);
     const bridge = psql(`begin; set local role service_role; select (public.reading_checkin_bridge_snapshot() ? 'state'); rollback;`,[],'authenticator');
     assert.equal(bridge,'t');
+    const optionalBridge = psql(`begin; set local role service_role;
+      select public.reading_checkin_bridge_narrative_context()->>'question_mode'; rollback;`,[],'authenticator');
+    assert.equal(optionalBridge,'progress_only');
     const testConcurrency = (await import('./verify-phase-four-concurrency.mjs')).verifyPhaseFourConcurrency;
     const concurrency = await testConcurrency({psql,value,concurrent,fixtureOwner});
     console.log(JSON.stringify({schemaOnly,applyMs,historicalFeedbackReplayed:!schemaOnly,restrictions,ownerView,grants,concurrency},null,2));

@@ -71,7 +71,7 @@ begin
   anchor:=pg_temp.advance(18,a,160);
   assert private.record_narrative_reading_span(u,s,a,anchor,11,18,'reader:fixture-first')='recorded';
   context:=private.reading_checkin_narrative_context(u);
-  assert context->'recent_milestones'='[]' and context->'confirmed_section'='null';
+  assert context->'recent_milestones'='[]' and context->'confirmed_section'='null' and context->>'question_mode'='progress_only';
   assert (select encounter_state from private.narrative_encounters(u,s) where development_id=clue)='probably';
   anchor:=pg_temp.advance(19,a,160);
   assert private.record_narrative_reading_span(u,s,a,anchor,19,19,'reader:fixture-before-key')='recorded';
@@ -80,7 +80,8 @@ begin
   assert private.record_narrative_reading_span(u,s,a,anchor,20,20,'reader:fixture-key')='recorded';
   assert private.record_narrative_reading_span(u,s,a,anchor,20,20,'reader:fixture-key')='duplicate';
   context:=private.reading_checkin_narrative_context(u);
-  assert context->'recent_milestones'->0->>'id'=clue::text and (context->>'discussion_opportunity')::boolean;
+  assert context->'recent_milestones'->0->>'id'=clue::text and (context->>'discussion_opportunity')::boolean
+    and context->>'question_mode'='confirmed_narrative';
   assert context::text not ilike '%clockmaker confesses%' and context::text not ilike '%false rumour%';
   anchor:=pg_temp.advance(29,a,160);
   assert private.record_narrative_reading_span(u,s,a,anchor,21,29,'reader:fixture-before-reveal')='recorded';
@@ -129,10 +130,14 @@ begin
   assert private.link_narrative_feedback(u,f,revision,clue,'reaction',true,45,'message:fixture-true-reaction','Enjoyed solving the key clue.')='linked';
   assert private.link_narrative_feedback(u,f,revision,clue,'reaction',true,45,'message:fixture-true-reaction','Enjoyed solving the key clue.')='duplicate';
   assert private.narrative_feedback_for_discovery(u,f,revision)->0->>'feedback_id'=f::text;
+  context:=private.reading_checkin_narrative_context(u);
+  assert context->>'question_mode'='contextual_feedback' and context->'recent_milestones'='[]';
+  assert context->'previous_feedback'->0->>'summary'='Enjoyed solving the key clue.';
   assert (select count(*) from public.reading_feedback where book_id=b)=1;
   assert (select count(*) from public.taste_profile where user_id=u)=0;
   update public.reading_feedback set updated_at=clock_timestamp(),user_feedback='Edited wording.' where id=f;
   assert private.narrative_feedback_for_discovery(u,f,revision)='[]';
+  assert private.reading_checkin_narrative_context(u)->>'question_mode'='progress_only';
 
   -- A new lifecycle for a reread cannot inherit a prior feedback link or span.
   update public.reading_sessions set status='Paused' where id=s;
@@ -158,5 +163,15 @@ begin
   context:=private.reading_checkin_narrative_context(u);
   assert context->>'mapping_status'='conflicting_sources' and context->'recent_milestones'='[]';
   assert context->'current_book'->>'current_page'='45' and context->'latest_progress'->>'page'='45';
+  assert context->>'question_mode'='progress_only';
+  insert into public.reading_feedback(user_id,book_id,session_id,page_chapter,aspect,user_feedback,sentiment,evidence_strength,confidence,generalisable)
+    values(u,b,s,'45 / 160','Expectation','I like comparing possible explanations as I read.',
+      'Neutral','Moderate','High',false) returning id,updated_at into f,revision;
+  assert private.link_narrative_feedback(u,f,revision,null,'expectation',false,45,
+    'message:fixture-mapless-expectation','Likes comparing possible explanations.')='linked';
+  context:=private.reading_checkin_narrative_context(u);
+  assert context->>'question_mode'='contextual_feedback' and context->'recent_milestones'='[]'
+    and context->'previous_feedback'->0->>'summary'='Likes comparing possible explanations.';
+  delete from public.reading_feedback where id=f;
 end $$;
 commit;
