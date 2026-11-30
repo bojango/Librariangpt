@@ -1,6 +1,7 @@
 export function routeKey(route = {}) {
   if (route.name?.startsWith('reading-session-')) return `${route.name}:${route.sessionId || ''}`;
   if (route.name === 'collection') return `collection:${route.collectionKey || ''}${route.collectionFilter ? `:${route.collectionFilter}` : ''}`;
+  if (route.name === 'journey') return `journey:${route.pathId || ''}`;
   return route.name === 'book' ? `book:${route.bookId || ''}` : String(route.name || 'home');
 }
 

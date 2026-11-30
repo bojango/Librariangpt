@@ -3,10 +3,11 @@ import { cover, esc } from '../ui/format.js';
 import { closeModal, showModal, toast } from '../ui/feedback.js';
 import { upNextManagerRows } from './up-next-markup.js';
 import { canQueueBook } from './up-next.js';
-import { upNextMetadata } from './up-next-metadata.js';
+import { upNextMetadata, upNextReason, upNextReconsidered, upNextSource } from './up-next-metadata.js';
+import { recommendationAssessment, recommendationAssessmentMeta } from './recommendation-presentation.js';
 
 export function openUpNextDetails(item, books) {
-  const root = showModal(`<div class="upnext-detail-shell"><button class="upnext-detail-close" type="button" data-close aria-label="Close">×</button><div class="upnext-detail-head">${cover(item, 'upnext-detail-cover')}<div class="upnext-detail-meta"><p class="upnext-source ${item.source === 'Manual' ? 'manual' : 'ai'}">${item.source === 'Manual' ? 'Your pick' : 'Librarian pick'}${item.locked ? ' · locked' : ''}</p><h2>${esc(item.title)}</h2><p class="upnext-detail-author">${esc(item.authors || 'Unknown author')}</p>${upNextMetadata(item, { detailed: true })}</div></div><div class="upnext-detail-reason"><h3>Why it’s up next</h3><p>${esc(item.reason || item.why_recommended || 'This is a strong fit for what you appear to want next.')}</p></div><div class="upnext-detail-actions"><button class="btn btn-primary" data-read-now type="button">Read now</button><button class="btn" data-open-queued type="button">Open book</button></div></div>`, 'upnext-detail-backdrop');
+  const root = showModal(`<div class="upnext-detail-shell" role="dialog" aria-modal="true" aria-labelledby="upnext-detail-title"><button class="upnext-detail-close" type="button" data-close aria-label="Close">×</button><div class="upnext-detail-head">${cover(item, 'upnext-detail-cover')}<div class="upnext-detail-meta"><p class="upnext-source ${item.locked || item.source === 'Manual' ? 'manual' : 'ai'}">${upNextSource(item)}</p><h2 id="upnext-detail-title">${esc(item.title)}</h2><p class="upnext-detail-author">${esc(item.authors || 'Unknown author')}</p>${upNextMetadata(item, { detailed: true })}</div></div><div class="upnext-detail-reason"><h3>Why it’s up next</h3><p>${esc(upNextReason(item))}</p>${upNextReconsidered(item)}</div><div class="upnext-detail-actions"><button class="btn btn-primary" data-read-now type="button">Read now</button><button class="btn" data-open-queued type="button">Open book</button></div></div>`, 'upnext-detail-backdrop');
   root.querySelector('[data-open-queued]').addEventListener('click', () => { closeModal(); location.hash = `#/book/${encodeURIComponent(item.id)}`; });
   root.querySelector('[data-read-now]').addEventListener('click', async event => {
     const button = event.currentTarget;
@@ -116,7 +117,13 @@ export function openUpNextManager(mutate) {
 }
 
 export function openRecommendation(item) {
-  const root = showModal(`<div class="recommended-detail-shell"><button class="recommended-detail-close" type="button" data-close aria-label="Close">×</button><div class="recommended-detail-head">${cover(item, 'recommended-detail-cover')}<div class="recommended-detail-meta"><span class="recommended-badge ${item.recommendation_strength === 'Wildcard' ? 'wildcard' : ''}">${esc(item.recommendation_strength || 'Recommended')}</span><h2>${esc(item.title)}</h2><p class="recommended-detail-author">${esc(item.authors || 'Unknown author')}</p>${item.match_score_10 != null ? `<p class="recommended-detail-score">Match ${Number(item.match_score_10).toFixed(1)}/10</p>` : ''}</div></div><div class="recommended-detail-reason"><h3>Why I’m recommending it</h3><p>${esc(item.why_recommended || 'Recommended from your current Taste Profile and reading feedback.')}</p></div><div class="recommended-detail-actions"><button class="btn btn-primary" data-recommend-wishlist>Add to wish list</button></div></div>`, 'recommended-detail-backdrop');
+  const assessment = recommendationAssessment(item);
+  const fit = assessment.compatibility ? `<p class="recommended-detail-score">Long-term fit ${assessment.compatibility}/10</p>` : '';
+  const whyNow = assessment.relevance
+    ? `<div class="recommended-detail-reason"><h3>Why now · ${assessment.relevance}/10 relevance</h3><p>${esc(assessment.whyNow || '')}</p></div>` : '';
+  const why = assessment.why
+    ? `<div class="recommended-detail-reason"><h3>Why it fits</h3><p>${esc(assessment.why)}</p></div>` : '';
+  const root = showModal(`<div class="recommended-detail-shell"><button class="recommended-detail-close" type="button" data-close aria-label="Close">×</button><div class="recommended-detail-head">${cover(item, 'recommended-detail-cover')}<div class="recommended-detail-meta"><span class="recommended-badge ${item.recommendation_strength === 'Wildcard' ? 'wildcard' : ''}">${esc(item.recommendation_strength || 'Recommended')}</span><h2>${esc(item.title)}</h2><p class="recommended-detail-author">${esc(item.authors || 'Unknown author')}</p>${fit}${recommendationAssessmentMeta(assessment)}</div></div>${whyNow}${why}<div class="recommended-detail-actions"><button class="btn btn-primary" data-recommend-wishlist>Add to wish list</button></div></div>`, 'recommended-detail-backdrop');
   root.querySelector('[data-recommend-wishlist]').addEventListener('click', async event => {
     const button = event.currentTarget;
     button.disabled = true;

@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 const project = 'fbbpovieqfsjunmqtxvf';
 const api = `https://${project}.supabase.co`;
 
-async function plannerApp(page, { refreshFails = false, theme = 'reading-room', hash = '/#/home' } = {}) {
+async function plannerApp(page, { refreshFails = false, theme = 'reading-room', hash = '/#/home', recommendations = [], journey = null } = {}) {
   const user = { id: '10000000-0000-0000-0000-000000000001', aud: 'authenticated', role: 'authenticated', email: 'planner@example.test' };
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const token = `${encode({ alg: 'HS256' })}.${encode({ sub: user.id, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })}.fixture`;
@@ -28,7 +28,12 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
   }));
   let queue = books.slice(0, 8).map((b, i) => ({ ...b, queue_id: `queue-${i + 1}`, position: i + 1,
     source: i === 0 ? 'Manual' : 'AI', locked: i === 0, ai_score: 9.3 - i * .2,
-    reason: 'After the current read, this subject follows your temporary interest in a shorter nonfiction book.' }));
+    decision_origin: ['pinned', 'intent', 'librarian', 'fallback'][i] ?? 'fallback',
+    librarian_reconsidered_at: i === 2 ? '2026-11-24T10:00:00Z' : null,
+    match_score_10: i === 2 ? 8.7 : null,
+    reason: i === 2 ? 'An excavation story follows your interest in archaeology.' :
+      'After the current read, this subject follows your temporary interest in a shorter nonfiction book.' }));
+  let activeRecommendations = recommendations;
   const calls = [];
   const gates = { edit: null, queueRead: null };
   let failNextEdit = false;
@@ -42,13 +47,23 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
     const path = url.pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/auth/v1/user') return json(user);
-    if (path.endsWith('/v_up_next')) {
+    if (path.endsWith('/v_up_next_contextual')) {
       const captured = queue;
       calls.push({ name: 'queue_read' });
       const gate = gates.queueRead;
       gates.queueRead = null;
       await gate;
       return json(captured);
+    }
+    if (path.endsWith('/v_ai_recommendations')) return json(activeRecommendations);
+    if (path.endsWith('/library_entries') && journey && route.request().method() === 'POST') {
+      const {book_id} = route.request().postDataJSON();
+      const entry = [...journey.entries,...(journey.proposal?.entries || [])].find(item => item.book.book_id === book_id);
+      entry.book.overall_status = 'Wishlist';
+      entry.book.ownership_status = 'Not Owned';
+      books.push({ id:book_id,title:entry.book.title,authors:entry.book.authors,overall_status:'Wishlist',ownership_status:'Not Owned' });
+      calls.push({ name:'explicit_wishlist',args:{book_id} });
+      return json([{book_id}]);
     }
     if (path.endsWith('/v_library')) {
       const id = url.searchParams.get('id')?.slice(3);
@@ -64,9 +79,37 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
     }
     if (path.includes('/rpc/')) {
       const name = path.split('/').at(-1);
-      const args = route.request().postDataJSON();
+      const args = route.request().method() === 'GET' ? Object.fromEntries(url.searchParams) : route.request().postDataJSON();
       calls.push({ name, args });
+      if (name === 'read_thematic_paths') {
+        if (!journey) return json({ code:'PGRST202' },404);
+        if (args.p_path) return json(args.p_path === journey.id ? journey : null);
+        const { entries,proposal,...summary } = journey;
+        return json([{...summary,pending_id:proposal?.id || null}]);
+      }
+      if (name === 'change_thematic_path' && journey) {
+        if (args.p_expected_revision !== journey.revision) return json({status:'stale'});
+        if (args.p_action === 'accept') {
+          if (args.p_proposal !== journey.proposal?.id) return json({status:'stale'});
+          journey.entries.push(...journey.proposal.entries);
+          journey.progress.total = journey.entries.length;
+          journey.proposal = null;
+          journey.pending_id = null;
+        }
+        if (args.p_action === 'edit') {
+          journey.title = args.p_changes.title;
+          journey.description = args.p_changes.description;
+        }
+        if (args.p_action === 'pause' || args.p_action === 'resume') journey.state = args.p_action === 'pause' ? 'paused' : 'accepted';
+        if (args.p_action === 'archive') journey.state = 'archived';
+        journey.revision += 1;
+        return json({status:'applied',path:journey});
+      }
       if (name === 'refresh_up_next' && refreshFails) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Planner temporarily unavailable' }) });
+      if (name === 'recommendation_add_to_wishlist') {
+        activeRecommendations = activeRecommendations.filter(item => item.recommendation_id !== args.p_recommendation_id);
+        return json('new-wishlist-entry');
+      }
       if (name === 'edit_up_next') {
         const { p_action: action, p_args: edit } = args;
         const gate = gates.edit;
@@ -117,7 +160,93 @@ test('real app refreshes before queue load, shows five and manages all reserves'
   await page.getByRole('button', { name: 'Reconsider unlocked picks' }).click();
   await expect(page.getByRole('dialog')).toHaveAttribute('aria-busy', 'false');
   expect(calls.some(c => c.name === 'edit_up_next' && c.args.p_action === 'refresh')).toBe(true);
-  await expect(page.locator('.upnext-card').first()).toContainText('locked');
+  await expect(page.locator('.upnext-card').first()).toContainText('Your pinned choice');
+});
+
+test('Home explains the committed origins and separates suggestion timing from compatibility', async ({ page }) => {
+  await plannerApp(page);
+  const cards = page.locator('.upnext-card');
+  await expect(cards.locator('.upnext-source')).toHaveText([
+    'Your pinned choice', 'Your reading intention', 'Librarian suggestion', 'Automatic fallback', 'Automatic fallback'
+  ]);
+  await cards.nth(2).click();
+  const detail = page.getByRole('dialog');
+  await expect(detail.getByText('An excavation story follows your interest in archaeology.')).toBeVisible();
+  await expect(detail.getByText('Reconsidered')).toBeVisible();
+  await expect(detail.locator('time')).toHaveAttribute('datetime', '2026-11-24T10:00:00.000Z');
+  await expect(detail.getByTitle('Long-term compatibility')).toHaveText('Match 8.7/10');
+  await expect(detail.getByTitle('Next Fit')).toHaveCount(0);
+});
+
+test('thematic journey reviews additions and uses explicit Library and Up Next actions', async ({page},testInfo) => {
+  const title = 'Lost Worlds & Forgotten Civilisations';
+  const id = '40000000-0000-0000-0000-000000000001';
+  const bookId = number => `20000000-0000-0000-0000-${String(number).padStart(12,'0')}`;
+  const entry = (number,title,authors,kind,reading,status,ownership,reasoning) => ({
+    id:`entry-${number}`,selection:'recommended',reasoning,
+    book:{book_id:bookId(number),title,authors,fiction_nonfiction:kind,reading_state:reading,
+      completed:reading==='completed',overall_status:status,ownership_status:ownership,available_on:null}
+  });
+  const journey = {
+    id,title,description:'Expeditions in fiction and history.',origin_reason:'Your reading feedback kept returning to field archaeology.',
+    state:'accepted',revision:1,progress:{read:2,total:4},
+    entries:[
+      entry(1,'Thunderhead','Douglas Preston, Lincoln Child','Fiction','completed','Read','Owned','An expedition in search of a lost settlement.'),
+      entry(2,'The Lost City of the Monkey God','Douglas Preston','Nonfiction','completed','Read','Owned','An account of the Honduran rainforest survey.'),
+      entry(3,'The Codex','Douglas Preston','Fiction','current','Currently Reading','Owned','A fictional expedition through the same landscape.'),
+      entry(11,'The Lost City of Z','David Grann','Nonfiction','upcoming',null,null,'An account of a different search for a lost city.')
+    ],
+    proposal:{id:'40000000-0000-0000-0000-000000000002',reason:'The field discoveries you enjoyed extend into these two books.',entries:[
+      entry(9,'Riptide','Douglas Preston, Lincoln Child','Fiction','upcoming','Wishlist','On Order','An island excavation for a buried treasure.'),
+      entry(10,'Tyrannosaur Canyon','Douglas Preston','Fiction','upcoming','Owned - Unread','Owned','A field discovery broadens the journey into palaeontology.')
+    ]}
+  };
+  const theme = testInfo.project.name === 'iphone' ? 'terminal' : 'reading-room';
+  const {calls} = await plannerApp(page,{journey,theme});
+  await expect(page.locator('.home-journey-link')).toHaveCount(1);
+  await page.getByRole('link',{name:title}).click();
+  await expect(page.getByRole('heading',{name:title,level:1})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Why the Librarian created it'})).toBeVisible();
+  await expect(page.getByText('2 of 4 read')).toBeVisible();
+  const books = page.getByRole('listitem').filter({has:page.getByRole('heading',{level:3})});
+  await expect(books.filter({hasText:'Thunderhead'})).toContainText('Completed');
+  await expect(books.filter({hasText:'The Codex'})).toContainText('Currently reading');
+  await expect(books.filter({hasText:'The Lost City of Z'})).toContainText('David Grann · Nonfiction');
+  await expect(books.filter({hasText:'Riptide'})).toContainText('Arrival date unknown');
+  if (theme === 'terminal') {
+    await expect(page.getByRole('heading',{name:title,level:1})).toHaveCSS('color','rgb(241, 238, 229)');
+    await expect(page.getByRole('button',{name:'Add Riptide to Up Next'})).toHaveCSS('color','rgb(241, 238, 229)');
+  } else {
+    const heading = await page.getByRole('heading',{name:title,level:1}).boundingBox();
+    const nav = await page.getByRole('navigation',{name:'Main navigation'}).boundingBox();
+    expect(heading.y).toBeGreaterThanOrEqual(nav.y + nav.height);
+  }
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:testInfo.outputPath('thematic-journey.png'),fullPage:true});
+  await page.getByRole('button',{name:'Accept additions'}).click();
+  await expect(page.getByRole('heading',{name:'Proposed additions'})).toHaveCount(0);
+  await expect(page.getByText('2 of 6 read')).toBeVisible();
+  expect(calls.find(call=>call.name==='change_thematic_path').args).toMatchObject({p_expected_revision:1,p_action:'accept',p_proposal:'40000000-0000-0000-0000-000000000002'});
+  expect(calls.some(call=>['edit_up_next','explicit_wishlist'].includes(call.name))).toBe(false);
+
+  await page.getByRole('button',{name:'Add The Lost City of Z to Wishlist'}).click();
+  await expect(books.filter({hasText:'The Lost City of Z'}).locator('.status-pill').filter({hasText:/^Wishlist$/})).toBeVisible();
+  await page.getByRole('button',{name:'Add Tyrannosaur Canyon to Up Next'}).click();
+  await expect(books.filter({hasText:'Tyrannosaur Canyon'})).toContainText('In Up Next');
+  expect(calls.some(call=>call.name==='explicit_wishlist'&&call.args.book_id===bookId(11))).toBe(true);
+  expect(calls.some(call=>call.name==='edit_up_next'&&call.args.p_action==='add_first'&&call.args.p_args.book_id===bookId(10))).toBe(true);
+
+  await page.getByText('Edit journey',{exact:true}).click();
+  await page.getByRole('textbox',{name:'Description'}).fill('Field expeditions in fiction and nonfiction.');
+  await page.getByRole('button',{name:'Save details'}).click();
+  await expect(page.locator('.journey-detail header').getByText('Field expeditions in fiction and nonfiction.',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Pause journey'}).click();
+  await expect(page.getByRole('button',{name:'Resume journey'})).toBeVisible();
+  await page.getByRole('link',{name:'← Collections',exact:true}).click();
+  const section = page.getByRole('region',{name:'Thematic reading paths'});
+  await expect(section.getByRole('link',{name:title})).toBeVisible();
+  await expect(section.getByText('Paused')).toBeVisible();
+  await expect(page.getByRole('region',{name:'Official collections and series'})).toBeVisible();
 });
 
 test('a failed Read now action can be retried from the same Up Next card', async ({ page }) => {
@@ -174,7 +303,7 @@ test('real manager reorders, locks, unlocks, adds and removes in one modal', asy
   await selector.selectOption(books[9].id);
   await page.getByRole('button', { name: 'Add to queue', exact: true }).click();
   await expect(dialog).toHaveAttribute('aria-busy', 'false');
-  await expect(dialog.locator('[data-queue-id="queue-10"]')).toContainText('Your pick · locked');
+  await expect(dialog.locator('[data-queue-id="queue-10"]')).toContainText('Your pinned choice');
   await expect(selector.locator(`option[value="${books[9].id}"]`)).toHaveCount(0);
   await expect(page.locator('#toast')).toContainText('position 9');
   expect(calls.filter(c => c.name === 'library_read' || c.name === 'queue_read')).toHaveLength(2);
@@ -267,7 +396,7 @@ for (const theme of ['reading-room', 'terminal']) {
     await expect(page.locator('.upnext-card').first()).toContainText(book.title);
     release();
     await expect(page.locator('#toast')).toContainText('position 1');
-    await expect(page.locator('.upnext-card').first()).toContainText('Your pick · locked');
+    await expect(page.locator('.upnext-card').first()).toContainText('Your pinned choice');
     await expect(page.locator(`[data-upnext-id="queue-2"]`)).toHaveCount(1);
     expect(calls.filter(c => c.name === 'library_read' || c.name === 'queue_read')).toHaveLength(2);
     await page.evaluate(id => { location.hash = `#/book/${id}`; }, books[0].id);
@@ -320,4 +449,35 @@ test('Up Next metadata fits the mobile card and modal', async ({ page }) => {
   const modalBox = await modal.boundingBox();
   expect(modalBox.width).toBeLessThan(390);
   expect(modalBox.height).toBeLessThan(844);
+});
+
+test('dynamic recommendations show timing and long-term fit on Home and the Recommendations page', async ({ page }) => {
+  const { calls } = await plannerApp(page, { recommendations: [
+    { recommendation_id: 'sf-fit', id: 'sf-fit', title: 'Science fiction pick', display_rank: 1, frontend_featured: true,
+      assessment_id: 'sf-assessment', compatibility_score: 8.4, current_relevance_score: 3.2,
+      compatibility_reason: 'A durable science-fiction fit.' },
+    { recommendation_id: 'codex-fit', id: 'codex-fit', title: 'The Codex', display_rank: 2,
+      assessment_id: 'codex-assessment', compatibility_score: 8.4, current_relevance_score: 9.4,
+      compatibility_confidence: 'Medium', assessed_at: '2026-11-29T15:00:00Z',
+      compatibility_reason: 'An expedition mystery within your wider interests.',
+      current_relevance_reason: 'It follows your current appetite for archaeological adventure.' }
+  ] });
+  const homePick = page.locator('#ai-recommended-section .recommended-card').first();
+  await expect(homePick).toContainText('The Codex');
+  await expect(homePick).toContainText('Long-term fit 8.4/10');
+  await expect(homePick).toContainText('Now 9.4/10');
+  await expect(homePick).toContainText('Medium confidence');
+  await expect(homePick).toContainText('29 Nov 2026');
+  await page.locator('#ai-recommended-section [data-route="recommendations"]').click();
+  const first = page.locator('.recommendation-editorial-card').first();
+  await expect(first).toContainText('The Codex');
+  await expect(first).toContainText('Current relevance 9.4/10');
+  await expect(first).toContainText('It follows your current appetite');
+  await first.click();
+  await expect(page.getByRole('heading', { name: 'Why now · 9.4/10 relevance' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Why it fits' })).toBeVisible();
+  expect(calls.some(call => /claim|publish|recommendation_/.test(call.name))).toBe(false);
+  await page.getByRole('button', { name: 'Add to wish list' }).click();
+  await expect(page.getByRole('heading', { name: 'The Codex' })).toHaveCount(0);
+  expect(calls.find(call => call.name === 'recommendation_add_to_wishlist').args).toEqual({ p_recommendation_id: 'codex-fit' });
 });

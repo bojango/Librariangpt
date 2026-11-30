@@ -22,6 +22,38 @@
 .collection-progress::-webkit-progress-bar { background:var(--line); border-radius:3px; }
 .collection-progress::-webkit-progress-value { background:var(--accent); border-radius:3px; }
 .collection-progress::-moz-progress-bar { background:var(--accent); border-radius:3px; }
+.thematic-paths,.journey-detail { color:var(--text); }
+.thematic-paths { margin:0 0 26px; padding:0 0 20px; border-bottom:1px solid var(--line); }
+.thematic-paths h2,.journey-detail h2 { margin:0 0 10px; font:500 22px/1.25 Georgia,serif; }
+.thematic-paths > p,.journey-origin p,.journey-book-reason,.journey-review > p { color:var(--muted); font-size:14px; line-height:1.6; }
+.journey-card { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:10px 16px; padding:14px 16px; margin:8px 0; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); }
+.journey-card h3 { margin:0; overflow-wrap:anywhere; }
+.journey-card h3 a { color:var(--text); }
+.journey-card p { margin:4px 0 0; color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
+.journey-label,.journey-progress,.journey-availability { color:var(--muted); font-size:12px; }
+.journey-label { text-align:right; }
+.journey-progress { display:grid; gap:8px; max-width:420px; }
+.journey-card .journey-progress { grid-column:1/-1; width:100%; }
+.journey-detail section,.journey-origin { margin-top:22px; }
+.journey-book-reason { margin:9px 0; white-space:pre-line; overflow-wrap:anywhere; }
+.journey-detail .collection-book-cover { align-self:start; }
+.journey-review { padding:16px; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); }
+.journey-reason-updates { list-style:none; padding:0; }
+.journey-reason-updates li { padding:10px 0; border-top:1px solid var(--line); }
+.journey-reason-updates p { margin:5px 0; color:var(--muted); font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
+.journey-editor form,.journey-editor label { display:grid; gap:8px; margin-top:8px; }
+.journey-editor form { max-width:480px; }
+.journey-editor button { justify-self:start; }
+.journey-missing,.journey-editor summary,.thematic-paths summary { color:var(--muted); }
+.journey-detail .text-action,.thematic-paths .text-action { color:var(--text); }
+.journey-detail .back-btn { color:var(--text)!important; }
+.home-journey-link { margin:4px 0 18px; font-size:13px; }
+.home-journey-link a { display:inline-block; padding:7px 0; color:var(--text); }
+html[data-theme="terminal"] :is(.thematic-paths,.journey-detail) { --line:var(--terminal-border); }
+html[data-theme="terminal"] :is(.thematic-paths h2,.journey-detail h2,.journey-reason-updates h3) { font-family:var(--font-terminal); }
+@media(min-width:900px) {
+  html[data-theme="reading-room"] :is(.journey-detail,.collections-overview:has(.thematic-paths)) { padding-top:220px; }
+}
 .collection-card .collection-explore { margin-top:16px; }
 .collection-explore { display:inline-flex; align-items:center; justify-content:center; text-decoration:none; text-align:center; }
 .collection-detail { max-width:940px; margin:0 auto; min-width:0; }
@@ -1604,6 +1636,11 @@ html[data-theme="reading-room"] :is(.book-card, .upnext-card, .recommended-card)
 }
 .recommendation-editorial-author { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
 .recommendation-editorial-reason { margin: 0; color: #4b4640; font-size: 13px; line-height: 1.5; }
+.recommendation-timely { color: var(--accent-dark); background: var(--accent-subtle); }
+.recommended-card-top:has(.recommendation-timely) { justify-content: flex-start; flex-wrap: wrap; }
+.recommendation-why-now { margin-bottom: 5px; }
+.recommendation-why-now strong { color: var(--accent-dark); }
+.recommendation-assessment-meta { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.35; }
 
 html[data-theme="reading-room"] .profile-page-title { display: none; }
 html[data-theme="reading-room"] .profile-page { max-width: 760px; }

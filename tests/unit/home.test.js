@@ -136,6 +136,16 @@ test('Up Next card metadata uses canonical public rating and omits missing value
   assert.equal(upNextOwnership({ ownership_status: 'Not Owned' }), 'Not owned');
 });
 
+test('Up Next details distinguish assessed compatibility, an unknown assessment and the earlier prediction', () => {
+  const item = { match_score_10:9.5, ai_score:8 };
+  const details = fields => upNextMetadata({...item,...fields},{detailed:true});
+  assert.match(details({compatibility_source:'assessment',compatibility_score:7.4}),/Match 7\.4\/10/);
+  const unknown = details({compatibility_source:'assessment_unknown',compatibility_score:null});
+  assert.match(unknown,/Compatibility unknown/);
+  assert.doesNotMatch(unknown,/9\.5/);
+  assert.match(details({compatibility_source:'legacy',compatibility_score:9.5}),/Earlier match 9\.5\/10/);
+});
+
 test('currently reading age includes a decorative open-book icon', () => {
   const html = homeView(state({ books: [{
     id: 'current', title: 'Current', authors: 'Reader', overall_status: 'Currently Reading',

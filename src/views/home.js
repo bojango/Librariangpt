@@ -1,9 +1,11 @@
 import { chrome } from '../ui/chrome.js';
+import { homeJourneyLink } from './thematic-paths.js';
 import { cover, esc, progressPct, progressText, readingAgeText } from '../ui/format.js';
 import { currentTitlePresentation } from '../utils/text.js';
 import { uiCopyHtml } from '../ui/copy.js';
-import { upNextMetadata } from '../features/up-next-metadata.js';
+import { upNextMetadata, upNextReason, upNextSource } from '../features/up-next-metadata.js';
 import { currentlyReadingBooks } from '../utils/currently-reading.js';
+import { rankRecommendations, recommendationAssessment, recommendationAssessmentMeta } from '../features/recommendation-presentation.js';
 
 export { currentlyReadingBooks } from '../utils/currently-reading.js';
 
@@ -22,8 +24,7 @@ export function homeRecommendations(items) {
     if (normalisedBookId) bookIds.add(normalisedBookId);
     picks.push(item);
   };
-  items.filter(item => item.frontend_featured).forEach(append);
-  items.filter(item => !item.frontend_featured).forEach(append);
+  rankRecommendations(items, { featuredFirst: true }).forEach(append);
   return picks.slice(0, 5);
 }
 
@@ -60,7 +61,7 @@ function currentReading(state) {
 }
 
 function upNextCard(item) {
-  return `<article class="upnext-card" data-upnext-id="${item.queue_id || item.id}" tabindex="0" role="button">${cover(item, 'upnext-cover')}<div class="upnext-copy"><div class="upnext-card-top"><span class="upnext-position">${item.position}</span><p class="upnext-source ${item.source === 'Manual' ? 'manual' : 'ai'}">${item.source === 'Manual' ? 'Your pick' : 'Librarian pick'}${item.locked ? ' · locked' : ''}</p></div><h3>${esc(item.title)}</h3><p class="upnext-author">${esc(item.authors || 'Unknown author')}</p>${upNextMetadata(item)}<p class="upnext-reason">${esc(item.reason || item.why_recommended || 'Queued for later.')}</p></div></article>`;
+  return `<article class="upnext-card" data-upnext-id="${item.queue_id || item.id}" tabindex="0" role="button">${cover(item, 'upnext-cover')}<div class="upnext-copy"><div class="upnext-card-top"><span class="upnext-position">${item.position}</span><p class="upnext-source ${item.locked || item.source === 'Manual' ? 'manual' : 'ai'}">${upNextSource(item)}</p></div><h3>${esc(item.title)}</h3><p class="upnext-author">${esc(item.authors || 'Unknown author')}</p>${upNextMetadata(item)}<p class="upnext-reason">${esc(upNextReason(item))}</p></div></article>`;
 }
 
 export function upNextShelf(queue) {
@@ -73,8 +74,13 @@ function upNext(state) {
 }
 
 function recommendationCard(item) {
-  const scoreBadge = item.match_score_10 != null ? `<div class="recommended-card-top"><span class="recommended-badge">${Number(item.match_score_10).toFixed(1)}</span></div>` : '';
-  return `<article class="recommended-card ${item.recommendation_strength === 'Wildcard' ? 'is-wildcard' : ''}" data-recommendation-id="${item.recommendation_id}" tabindex="0" role="button">${cover(item, 'recommended-cover')}<div class="recommended-copy">${scoreBadge}<h3>${esc(item.title)}</h3><p class="recommended-author">${esc(item.authors || 'Unknown author')}</p><p class="recommended-reason">${esc(item.why_recommended || 'Recommended from your current Taste Profile and reading feedback.')}</p></div></article>`;
+  const assessment = recommendationAssessment(item);
+  const fit = assessment.compatibility
+    ? `<span class="recommended-badge">${item.assessment_id ? 'Long-term fit ' : ''}${assessment.compatibility}${item.assessment_id ? '/10' : ''}</span>` : '';
+  const timely = assessment.relevance ? `<span class="recommended-badge recommendation-timely">Now ${assessment.relevance}/10</span>` : '';
+  const badges = fit || timely ? `<div class="recommended-card-top">${fit}${timely}</div>` : '';
+  const reason = assessment.whyNow || assessment.why;
+  return `<article class="recommended-card ${item.recommendation_strength === 'Wildcard' ? 'is-wildcard' : ''}" data-recommendation-id="${esc(item.recommendation_id)}" tabindex="0" role="button">${cover(item, 'recommended-cover')}<div class="recommended-copy">${badges}<h3>${esc(item.title)}</h3><p class="recommended-author">${esc(item.authors || 'Unknown author')}</p>${reason ? `<p class="recommended-reason">${esc(reason)}</p>` : ''}${recommendationAssessmentMeta(assessment)}</div></article>`;
 }
 
 function recommendations(state) {
@@ -87,5 +93,5 @@ export function homeView(state) {
   const onOrder = state.books.filter(book => book.ownership_status === 'On Order').slice(0, 12);
   const wishlist = state.books.filter(book => book.overall_status === 'Wishlist' && book.ownership_status !== 'On Order').slice(0, 12);
   const recent = state.books.filter(book => book.overall_status === 'Read').sort((a, b) => new Date(b.completed_at || 0) - new Date(a.completed_at || 0)).slice(0, 12);
-  return chrome(`${currentReading(state)}${upNext(state)}${recommendations(state)}${onOrder.length ? shelf('On order', onOrder) : ''}${shelf('Owned & unread', unread, 'library')}${shelf('Wishlist', wishlist, 'wishlist')}${shelf('Recently finished', recent, 'library')}`, 'home');
+  return chrome(`${currentReading(state)}${upNext(state)}${homeJourneyLink(state.collectionData?.thematicPaths)}${recommendations(state)}${onOrder.length ? shelf('On order', onOrder) : ''}${shelf('Owned & unread', unread, 'library')}${shelf('Wishlist', wishlist, 'wishlist')}${shelf('Recently finished', recent, 'library')}`, 'home');
 }
