@@ -1,4 +1,4 @@
-import { esc } from '../ui/format.js';
+import { collectionStatusLabel, esc } from '../ui/format.js';
 
 const paths = {
   pages: '<path d="M2 3.5h4a2 2 0 0 1 2 2v7a2 2 0 0 0-2-2H2z"/><path d="M14 3.5h-4a2 2 0 0 0-2 2v7a2 2 0 0 1 2-2h4z"/>',
@@ -12,10 +12,7 @@ function datum(icon, value, label) {
 }
 
 export function upNextOwnership(item) {
-  if (['Owned', 'Borrowed'].includes(item.ownership_status)) return 'Owned';
-  if (item.ownership_status === 'On Order') return 'On order';
-  if (item.overall_status === 'Wishlist') return 'Wishlist';
-  return 'Not owned';
+  return collectionStatusLabel(item);
 }
 
 export function upNextSource(item) {

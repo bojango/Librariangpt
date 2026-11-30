@@ -1,6 +1,6 @@
 import { canQueueBook } from '../features/up-next.js';
 import { chrome } from '../ui/chrome.js';
-import { cover, esc, fmtDate, statusPill } from '../ui/format.js';
+import { collectionStatusLabel, cover, esc, fmtDate, statusPill } from '../ui/format.js';
 
 const href = id => `#/journey/${encodeURIComponent(id)}`;
 const stateLabel = { proposed: 'For review', paused: 'Paused', archived: 'Archived' };
@@ -45,17 +45,18 @@ export function homeJourney(paths = [], library = []) {
     const total = live?.total_pages ?? book.total_pages;
     const warning = (warnings || []).find(item => item.dependent_id === book.book_id);
     const link = live ? `#/book/${encodeURIComponent(book.book_id)}` : href(path.id);
-    const role = past ? 'Completed' : isCurrent ? 'Currently reading' : isFocal ? 'Next in journey' : ownershipLabel(book);
+    const ownership = journeyOwnership(book);
+    const role = past ? 'Completed' : isCurrent ? 'Currently reading' : isFocal ? 'Next in journey' : ownership;
     return `<li class="journey-stop${past ? ' is-completed' : ''}${isFocal ? ' is-focal' : ''}"${isFocal ? ` data-timeline-focal="${esc(entry.id)}"` : ''}>
       <div class="journey-stop-art"><a href="${link}" tabindex="-1" aria-hidden="true"${live ? ` data-open-book="${esc(book.book_id)}"` : ''}>${cover({ ...book, ...live, id: book.book_id || book.work_key })}</a></div>
       <div class="journey-stop-rail" aria-hidden="true"><span>${past ? '✓' : isFocal ? '●' : '›'}</span></div>
       <div class="journey-stop-copy"><span class="journey-stop-state">${esc(role)}</span><a href="${link}"${live ? ` data-open-book="${esc(book.book_id)}"` : ''}>${esc(book.title)}</a>
       ${isFocal ? `<span>${esc(book.authors)}</span>` : ''}
-      ${isFocal && !isCurrent ? `<span>${esc(ownershipLabel(book))}</span>` : ''}
+      ${isFocal && !isCurrent ? `<span>${esc(ownership)}</span>` : ''}
+      ${!past && !isCurrent && book.publication_state === 'forthcoming' ? '<span>Forthcoming</span>' : ''}
       ${isCurrent && total ? `<span>${Number(page || 0)} of ${Number(total)} pages</span><progress value="${Number(page || 0)}" max="${Number(total)}" aria-label="Reading progress"></progress>` : ''}
       ${past && book.personal_rating != null ? `<span>Your rating ${esc(book.personal_rating)}/5</span>` : ''}
-      ${past && book.goodreads_rating != null ? `<span>Goodreads ${esc(book.goodreads_rating)}/5</span>` : ''}
-      ${!past && !isCurrent && book.compatibility != null ? `<span>${esc(book.compatibility)}/10 compatibility</span>` : ''}
+      ${!past && !isCurrent ? `<span>${compatibilityLabel(book)}</span>` : ''}
       ${!past && !isCurrent && book.discovered ? '<span class="journey-new">Librarian discovery</span>' : ''}
       ${warning ? `<span class="journey-stop-warning">${esc(orderLabel[warning.level])} reading order</span>` : ''}</div>
     </li>`;
@@ -65,15 +66,15 @@ export function homeJourney(paths = [], library = []) {
     <a class="home-journey-link" href="${href(path.id)}">View journey <span aria-hidden="true">→</span></a></header>
     <div class="home-journey-meta">${progress(path)}${outside ? '<span>You’re currently reading outside this journey.</span>' : ''}</div>
     <div class="journey-film" tabindex="0" data-journey-timeline="${esc(path.id)}" role="region" aria-label="Browse reading journey"><ol>${cards}</ol></div>
-    <div class="journey-nav"><button type="button" data-timeline-scroll="-1" aria-label="Scroll to earlier books">←</button><button type="button" data-timeline-scroll="1" aria-label="Scroll to later books">→</button></div>
   </section>`;
 }
 
-function ownershipLabel(book) {
-  if (book.publication_state === 'forthcoming') return 'Forthcoming';
-  if (book.ownership_status === 'On Order') return 'On Order';
-  if (book.overall_status === 'Wishlist') return 'Wishlist';
-  return book.ownership_status || 'Unowned';
+function journeyOwnership(book) {
+  return book.ownership_status || book.overall_status ? collectionStatusLabel(book) : 'Not in Library';
+}
+
+function compatibilityLabel(book) {
+  return book.compatibility == null ? 'Assessment pending' : `${esc(book.compatibility)}/10 compatibility`;
 }
 
 function journeyBook(entry, state, {editable = false, first = false, last = false, actions = true, warnings = []} = {}) {
@@ -82,7 +83,7 @@ function journeyBook(entry, state, {editable = false, first = false, last = fals
   const libraryBook = state.books.find(item => item.id === book.book_id);
   const inQueue = state.upNext.some(item => item.id === book.book_id);
   const skipped = entry.selection === 'skipped' && !book.completed;
-  const ownership = book.ownership_status || 'Not in Library';
+  const ownership = journeyOwnership(book);
   const availability = book.publication_state === 'forthcoming' ? 'Forthcoming'
     : ownership === 'On Order' ? book.available_on ? `Expected ${fmtDate(book.available_on)}` : 'Arrival date unknown'
     : ['Owned','Borrowed'].includes(ownership) ? 'Available to read' : '';
@@ -107,7 +108,9 @@ function journeyBook(entry, state, {editable = false, first = false, last = fals
     <ul>${(book.discovery.sources || []).filter(source => /^https:\/\//i.test(source.url)).map(source => `<li><a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.fact)} ↗</a></li>`).join('')}</ul></details>` : '';
 
   const lifecycle = skipped && book.reading_state === 'upcoming' ? 'Skipped' : readingLabel[book.reading_state] || 'Upcoming';
-  return `<li class="collection-book${skipped ? ' is-skipped' : ''}"><div class="collection-book-cover">${cover({...book,...libraryBook,id:key})}</div><div class="collection-book-copy"><h3>${title}</h3><p class="collection-author">${esc([book.authors,book.fiction_nonfiction].filter(Boolean).join(' · '))}</p><div class="collection-statuses"><span class="status-pill">${lifecycle}</span>${skipped && lifecycle !== 'Skipped' ? statusPill('Skipped') : ''}${book.completed && book.reading_state !== 'completed' ? statusPill('Previously completed') : ''}${statusPill(ownership)}${book.overall_status === 'Wishlist' && ownership !== 'On Order' ? statusPill('Wishlist') : ''}${availability ? `<span class="journey-availability">${esc(availability)}</span>` : ''}${entry.reader_pinned ? '<span class="status-pill">Reader-pinned</span>' : ''}${book.discovered ? '<span class="status-pill">Librarian discovery</span>' : ''}${book.compatibility != null ? `<span class="journey-availability">${esc(book.compatibility)}/10 compatibility</span>` : ''}</div><p class="journey-book-reason">${esc(entry.reasoning)}</p>${order}${research}<div class="path-edit-controls">${bookAction}${acquire}</div>${controls}</div></li>`;
+  const compatibility = book.compatibility != null || (!book.completed && book.reading_state === 'upcoming')
+    ? `<span class="journey-availability">${compatibilityLabel(book)}</span>` : '';
+  return `<li class="collection-book${skipped ? ' is-skipped' : ''}"><div class="collection-book-cover">${cover({...book,...libraryBook,id:key})}</div><div class="collection-book-copy"><h3>${title}</h3><p class="collection-author">${esc([book.authors,book.fiction_nonfiction].filter(Boolean).join(' · '))}</p><div class="collection-statuses"><span class="status-pill">${lifecycle}</span>${skipped && lifecycle !== 'Skipped' ? statusPill('Skipped') : ''}${book.completed && book.reading_state !== 'completed' ? statusPill('Previously completed') : ''}${statusPill(ownership)}${availability ? `<span class="journey-availability">${esc(availability)}</span>` : ''}${entry.reader_pinned ? '<span class="status-pill">Reader-pinned</span>' : ''}${book.discovered ? '<span class="status-pill">Librarian discovery</span>' : ''}${compatibility}</div><p class="journey-book-reason">${esc(entry.reasoning)}</p>${order}${research}<div class="path-edit-controls">${bookAction}${acquire}</div>${controls}</div></li>`;
 }
 
 function proposalReview(path,state) {
