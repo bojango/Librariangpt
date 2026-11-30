@@ -263,6 +263,8 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
   const oldCoverCount = tracing ? app.querySelectorAll('.cover-image').length : 0;
   const previousProgress = progressSnapshot(app);
   const coverPool = reuseCovers ? collectCoverImages(app) : null;
+  const oldTimeline = app.querySelector('[data-journey-timeline]');
+  const timelinePosition = oldTimeline?.scrollLeft;
   if (tracing) diagnostics.event('paint_start', { route: store.value.route.name, render_mode: renderMode, restore_requested: Boolean(restore), preserve_scroll: Number.isFinite(preserveScroll), old_cover_count: oldCoverCount });
   const template = document.createElement('template');
   template.innerHTML = html.trim();
@@ -299,6 +301,16 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
   activateCovers(activationRoot);
   activateAwardLogos(activationRoot);
   animateProgress(activationRoot, previousProgress);
+  const timeline = activationRoot.querySelector('[data-journey-timeline]');
+  if (timeline) {
+    const focal = timeline.querySelector('[data-timeline-focal]');
+    if (oldTimeline?.dataset.journeyTimeline === timeline.dataset.journeyTimeline &&
+      oldTimeline.querySelector('[data-timeline-focal]')?.dataset.timelineFocal === focal?.dataset.timelineFocal) {
+      timeline.scrollLeft = timelinePosition;
+    } else if (focal) {
+      timeline.scrollLeft = focal.offsetLeft - (timeline.clientWidth - focal.offsetWidth) / 2;
+    }
+  }
   activationRoot.querySelectorAll('img:not(.cover-image):not(.award-logo-image)').forEach(image => image.addEventListener('error', () => { image.hidden = true; }, { once: true }));
   initialiseCarousel(activationRoot, {
     onSettledChange: ({ fromIndex, toIndex, cardCount, source }) => diagnostics.event('current_reading_carousel_settled', {
@@ -736,6 +748,22 @@ function navigate(route, options = {}) {
   router.navigate(route, { restoreY, ...options });
 }
 
+function confirmJourneyOrder(warnings, proceed) {
+  const reasons=warnings.map(warning=>`<li><strong>${escapeHtml(warning.prerequisite_title)}</strong> ${escapeHtml(warning.reason)}</li>`).join('');
+  const dialog=showModal(`<h2 id="journey-order-confirm-title">Read out of order?</h2><p>Reading the suggested book first can preserve context and avoid spoilers.</p>
+    <ul>${reasons}</ul><div class="modal-actions"><button class="btn" data-close>Cancel</button>
+    <button class="btn btn-primary" data-accept-order-risk>Read in my order</button></div>`);
+  const content=dialog.querySelector('.modal');
+  content.setAttribute('role','dialog');
+  content.setAttribute('aria-modal','true');
+  content.setAttribute('aria-labelledby','journey-order-confirm-title');
+  dialog.querySelector('[data-close]').focus({preventScroll:true});
+  dialog.querySelector('[data-accept-order-risk]').addEventListener('click',()=>{
+    closeModal();
+    void proceed();
+  });
+}
+
 async function mutateJourney(button, operation) {
   if(journeyMutation || !journeyDetail || !store.value.session) return;
   const route=store.value.route,path=journeyDetail,generation=sessionGeneration;
@@ -751,16 +779,20 @@ async function mutateJourney(button, operation) {
     if(outcome.status==='stale') toast(outcome.reason==='evidence_changed'
       ? 'The Librarian’s evidence has changed. Ask for an updated proposal or decline this one.'
       : 'The reading path changed. Review the latest version.',true);
-    if(outcome.path) {
-      const {entries,proposal,...summary}=outcome.path;
-      const data=store.value.collectionData;
-      if(data?.thematicPaths) data.thematicPaths=data.thematicPaths.map(item=>item.id===summary.id?summary:item);
-    }
+    if(outcome.status==='position_protected') { toast('That position belongs to a pinned, current or completed book.',true); return; }
+    if(outcome.status==='dependency_blocked') { toast('The reading order has changed. Review the prerequisite before accepting.',true); return; }
+    if(outcome.path) void readThematicPaths().then(async thematicPaths => {
+      if(sessionGeneration!==generation || !thematicPaths || !store.value.collectionData) return;
+      store.value.collectionData.thematicPaths=thematicPaths;
+      if(store.value.route.name==='home') await renderRoute(store.value.route,{mode:'refresh'});
+    }).catch(()=>{});
     if(sameRoute(route,store.value.route)) await renderRoute(route,{mode:'refresh',detail:outcome.path});
     if(outcome.path && sameRoute(route,store.value.route)) {
       if(button.dataset.journeyEntry) {
         const rowButtons=[...app.querySelectorAll('[data-journey-entry]')].filter(item=>item.dataset.journeyEntry===button.dataset.journeyEntry);
-        const next=rowButtons.find(item=>!item.disabled && (button.dataset.journeyDirection ? item.dataset.journeyDirection===button.dataset.journeyDirection : item.dataset.journeySkip!==undefined));
+        const next=rowButtons.find(item=>!item.disabled &&
+          (button.dataset.journeyDirection ? item.dataset.journeyDirection===button.dataset.journeyDirection
+            : button.dataset.journeyPin!==undefined ? item.dataset.journeyPin!==undefined : item.dataset.journeySkip!==undefined));
         (next || rowButtons.find(item=>!item.disabled))?.focus({preventScroll:true});
       } else app.querySelector('.journey-detail h1')?.focus({preventScroll:true});
     }
@@ -833,9 +865,32 @@ app.addEventListener('click', async event => {
   }
   const journeyEntry=target.closest('[data-journey-entry]');
   if(journeyEntry) {
-    const {journeyEntry:entry_id,journeyDirection,journeySkip}=journeyEntry.dataset;
-    await mutateJourney(journeyEntry,path=>changeThematicPath(path,'edit',{entry_id,
-      ...(journeyDirection?{direction:Number(journeyDirection)}:{skipped:journeySkip==='true'})}));
+    const {journeyEntry:entry_id,journeyDirection,journeySkip,journeyPin}=journeyEntry.dataset;
+    const edit={entry_id,...(journeyDirection ? {direction:Number(journeyDirection)}
+      : journeyPin!==undefined ? {pinned:journeyPin==='true'} : {skipped:journeySkip==='true'})};
+    await mutateJourney(journeyEntry,async path=>{
+      const outcome=await changeThematicPath(path,'edit',edit);
+      if(outcome.status!=='confirm_reading_order') return outcome;
+      confirmJourneyOrder(outcome.warnings,()=>mutateJourney(journeyEntry,current=>changeThematicPath(current,'edit',{
+        ...edit,acknowledge:outcome.warnings.map(warning=>warning.id)
+      })));
+      return null;
+    });
+    return;
+  }
+  const journeyOverride=target.closest('[data-journey-override]');
+  if(journeyOverride) {
+    const dependency_id=journeyOverride.dataset.journeyOverride;
+    const warning=(journeyDetail?.reading_order || journeyDetail?.order_warnings)?.find(item=>item.id===dependency_id);
+    if(warning) confirmJourneyOrder([warning],()=>mutateJourney(journeyOverride,path=>changeThematicPath(path,'acknowledge',{dependency_id})));
+    return;
+  }
+  const timelineScroll=target.closest('[data-timeline-scroll]');
+  if(timelineScroll) {
+    const timeline=timelineScroll.closest('.home-journey').querySelector('[data-journey-timeline]');
+    const direction=Number(timelineScroll.dataset.timelineScroll);
+    timeline.scrollBy({left:direction*Math.max(150,timeline.clientWidth*.65),
+      behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
     return;
   }
   const journeyWishlist=target.closest('[data-journey-wishlist]');

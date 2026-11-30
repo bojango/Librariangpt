@@ -49,6 +49,57 @@
 .journey-detail .back-btn { color:var(--text)!important; }
 .home-journey-link { margin:4px 0 18px; font-size:13px; }
 .home-journey-link a { display:inline-block; padding:7px 0; color:var(--text); }
+.home-journey { --journey-line:color-mix(in srgb,var(--muted) 54%,transparent); position:relative; min-width:0; margin:26px 0 30px; padding:clamp(14px,3vw,24px); border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); color:var(--text); }
+.home-journey-head { display:flex; justify-content:space-between; align-items:baseline; gap:10px 18px; }
+.home-journey-head h2 { margin:0; color:var(--muted); font:inherit; font-size:.74rem; font-weight:650; letter-spacing:.13em; text-transform:uppercase; }
+.home-journey-head p { margin:5px 0 0; font:500 clamp(1.3rem,3vw,1.95rem)/1.15 Georgia,serif; overflow-wrap:anywhere; color:var(--text); }
+.home-journey-head a { flex:none; margin:0; color:inherit; }
+.home-journey-meta { display:flex; flex-wrap:wrap; column-gap:16px; row-gap:5px; margin:10px 0 14px; color:var(--muted); font-size:.75rem; }
+.home-journey-meta .journey-progress { display:flex; align-items:center; gap:8px; }
+.home-journey-meta progress { width:50px; height:4px; accent-color:var(--accent); }
+.journey-film { position:relative; overflow-x:auto; overscroll-behavior-inline:contain; padding-bottom:9px; scrollbar-width:thin; scrollbar-color:var(--journey-line) transparent; }
+.journey-film ol { display:flex; width:max-content; min-width:100%; margin:0; padding:0; list-style:none; }
+.journey-stop { --stop-width:124px; display:grid; grid-template-rows:145px 29px 1fr; width:var(--stop-width); flex:none; text-align:center; }
+.journey-stop.is-completed { --stop-width:104px; }
+.journey-stop.is-focal { --stop-width:177px; }
+.journey-stop-art { display:flex; justify-content:center; align-items:end; padding-bottom:6px; }
+.journey-stop-art a { display:block; width:74px; aspect-ratio:2/3; }
+.journey-stop-art .cover { width:100%; height:100%; }
+.journey-stop.is-focal .journey-stop-art a { width:92px; }
+.journey-stop.is-completed .journey-stop-art a { width:54px; opacity:.83; }
+.journey-stop-rail { position:relative; display:grid; place-items:center; color:var(--text); }
+.journey-stop-rail::before { position:absolute; inset-inline:0; top:50%; border-top:1px solid var(--journey-line); content:""; }
+.journey-stop:first-child .journey-stop-rail::before { inset-inline-start:50%; }
+.journey-stop:last-child .journey-stop-rail::before { inset-inline-end:50%; }
+.journey-stop-rail span { z-index:1; width:17px; height:17px; display:grid; place-items:center; background:var(--panel); border:1px solid var(--journey-line); border-radius:50%; font-size:.78rem; line-height:1; }
+.journey-stop.is-focal .journey-stop-rail span { outline:2px solid var(--accent); outline-offset:2px; }
+.journey-stop-copy { display:grid; align-content:start; gap:4px; padding:2px 8px; color:var(--muted); font-size:.7rem; line-height:1.25; }
+.journey-stop-copy a { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; color:var(--text); font-size:.83rem; font-weight:650; overflow-wrap:anywhere; }
+.journey-stop.is-focal .journey-stop-copy a { font-size:1rem; }
+.journey-stop-state { font-weight:650; }
+.journey-stop-copy progress { width:64%; height:5px; margin-inline:auto; accent-color:var(--accent); }
+.journey-new,.journey-stop-warning { font-weight:650; color:var(--text); }
+.journey-nav { display:flex; justify-content:flex-end; gap:7px; margin-top:7px; }
+.journey-nav button { min-width:35px; min-height:32px; color:inherit; background:transparent; border:1px solid var(--line); border-radius:var(--control-radius); cursor:pointer; }
+.journey-order-warning,.journey-research,.journey-revisions { margin:9px 0; padding:8px 10px; border-inline-start:2px solid var(--line); color:var(--text); font-size:.82rem; overflow-wrap:anywhere; }
+.journey-order-warning p,.journey-revisions p { margin:4px 0; color:var(--muted); }
+.journey-research :is(dl,ul),.journey-revisions ul { margin:7px 0 0; }
+.journey-research dt { font-weight:650; }
+.journey-research dd { margin:2px 0 7px; color:var(--muted); }
+html[data-theme="terminal"] .home-journey { border-color:var(--terminal-border); }
+html[data-theme="terminal"] .home-journey-head p { font-family:var(--font-terminal); }
+html[data-theme="terminal"] .journey-stop-rail span { border-radius:0; }
+@media (max-width:480px) {
+  .home-journey { margin-block:20px; padding-inline:12px; }
+  .home-journey-head { align-items:flex-start; }
+  .home-journey-head a { font-size:.73rem; }
+  .journey-stop { --stop-width:107px; }
+  .journey-stop.is-completed { --stop-width:103px; }
+  .journey-stop.is-focal { --stop-width:150px; }
+  .journey-stop-copy { padding-inline:6px; }
+  html[data-theme="terminal"] .journey-stop:not(.is-focal) .journey-stop-copy a { font-size:.78rem; }
+  .journey-nav button { min-width:44px; min-height:40px; }
+}
 html[data-theme="terminal"] :is(.thematic-paths,.journey-detail) { --line:var(--terminal-border); }
 html[data-theme="terminal"] :is(.thematic-paths h2,.journey-detail h2,.journey-reason-updates h3) { font-family:var(--font-terminal); }
 @media(min-width:900px) {

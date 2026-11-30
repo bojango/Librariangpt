@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { existsSync, readFileSync } from 'node:fs';
 
 const project = 'fbbpovieqfsjunmqtxvf';
 const api = `https://${project}.supabase.co`;
@@ -26,7 +27,13 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
     current_edition_id: i === 0 ? 'latest-edition' : null,
     public_rating_5: i === 0 ? 4.2 : null, public_rating_provider: i === 0 ? 'Goodreads' : null
   }));
-  let queue = books.slice(0, 8).map((b, i) => ({ ...b, queue_id: `queue-${i + 1}`, position: i + 1,
+  if (journey?.timeline) {
+    for (const {book} of journey.entries.filter(entry => entry.book.overall_status)) {
+      const existing = books.find(item => item.id === book.book_id);
+      if (existing) Object.assign(existing, book);
+    }
+  }
+  let queue = books.filter(book => !['Read','Currently Reading'].includes(book.overall_status)).slice(0, 8).map((b, i) => ({ ...b, queue_id: `queue-${i + 1}`, position: i + 1,
     source: i === 0 ? 'Manual' : 'AI', locked: i === 0, ai_score: 9.3 - i * .2,
     decision_origin: ['pinned', 'intent', 'librarian', 'fallback'][i] ?? 'fallback',
     librarian_reconsidered_at: i === 2 ? '2026-11-24T10:00:00Z' : null,
@@ -97,9 +104,12 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
           journey.pending_id = null;
         }
         if (args.p_action === 'edit') {
-          journey.title = args.p_changes.title;
-          journey.description = args.p_changes.description;
+          const row = journey.entries.find(entry => entry.id === args.p_changes.entry_id);
+          if (row) row.reader_pinned = args.p_changes.pinned;
+          else Object.assign(journey,args.p_changes);
         }
+        if (args.p_action === 'focus') journey.current_focus = true;
+        if (args.p_action === 'acknowledge') journey.order_warnings = journey.order_warnings.filter(w => w.id !== args.p_changes.dependency_id);
         if (args.p_action === 'pause' || args.p_action === 'resume') journey.state = args.p_action === 'pause' ? 'paused' : 'accepted';
         if (args.p_action === 'archive') journey.state = 'archived';
         journey.revision += 1;
@@ -148,6 +158,149 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
   await page.goto(hash);
   if (hash === '/#/home') await expect(page.locator('.upnext-card')).toHaveCount(5);
   return { calls, books, hold, fail: () => { failNextEdit = true; } };
+}
+
+for (const theme of ['reading-room','terminal']) {
+  test(`Phase 3E journey timeline and detail in ${theme}`, async ({ page }, testInfo) => {
+    const evidence = 'output/phase3e-covers';
+    const id = '40000000-0000-0000-0000-000000000001';
+    const bookId = number => `20000000-0000-0000-0000-${String(number).padStart(12,'0')}`;
+    const cover = name => existsSync(`${evidence}/${name}.jpg`) ? `/phase3e-covers/${name}.jpg` : null;
+    await page.route('**/phase3e-covers/*.jpg',route=>{
+      const filename = new URL(route.request().url()).pathname.split('/').at(-1);
+      return route.fulfill({contentType:'image/jpeg',body:readFileSync(`${evidence}/${filename}`)});
+    });
+    const entry = (number,title,authors,image,reading,ownership,reasoning,extra={}) => ({
+      id:`entry-${number}`,position:number,selection:'recommended',reasoning,reader_pinned:number===6,
+      book:{book_id:bookId(number),title,authors,fiction_nonfiction:extra.fiction_nonfiction || 'Fiction',reading_state:reading,
+        cover_url:cover(image),completed:reading==='completed',ownership_status:ownership,
+        overall_status:reading==='completed'?'Read':reading==='current'?'Currently Reading'
+          : ownership==='Owned'?'Owned - Unread':ownership==='On Order'?'Wishlist':null,...extra}
+    });
+    const entries = [
+      entry(1,'Thunderhead','Douglas Preston, Lincoln Child','thunderhead','completed','Owned','The expedition that started the journey.',{personal_rating:4.5,goodreads_rating:4.09}),
+      entry(2,'The Lost City of the Monkey God','Douglas Preston','monkey-god','completed','Owned','A real expedition into the Honduran rainforest.',{personal_rating:4.75,fiction_nonfiction:'Nonfiction'}),
+      entry(3,'The Codex','Douglas Preston','the-codex','current','Owned','A fictional expedition through a familiar landscape.',{current_page:218,total_pages:404}),
+      entry(4,'The Lost City of Z','David Grann','lost-city-z','upcoming','On Order','An historical investigation into an expedition that vanished.',{compatibility:9.1,fiction_nonfiction:'Nonfiction'}),
+      entry(5,'Riptide','Douglas Preston, Lincoln Child','riptide','upcoming','Owned','A high-tech island excavation in the service of an old mystery.',{compatibility:8.8}),
+      entry(6,'Tyrannosaur Canyon','Douglas Preston','tyrannosaur','upcoming','Owned','A fossil discovery widens the journey into palaeontology.',{compatibility:8.4}),
+      ...Array.from({length:10},(_,index)=>entry(index+11,
+        index===2?'Field Notes and Expedition Diaries from a Remarkably Long Journey Through the Whole of Central America':`Expedition archive, volume ${index+1}`,
+        'Fixture Author','','upcoming',null,'A controlled large-journey placeholder.'))
+    ];
+    const discovery = entry(31,'Jungle of Stone','William Carlsen','jungle-of-stone','upcoming',null,
+      'Follow two nineteenth-century explorers documenting Maya cities across Central America.',{
+        fiction_nonfiction:'Nonfiction',discovered:true,compatibility:8.9,
+        discovery:{narrative:'Expedition history with biographical chapters.',compatibility:'Field documentation matches your recent feedback.',
+          appetite:'Fits the current wish for nonfiction.',journey_fit:'Brings a new period and expedition to the same region.',
+          potential_frustrations:'The biographical groundwork takes some time.',reading_order:'A self-contained history.',
+          evidence_quality:'Controlled fixture.',sources:[{url:'https://example.test/book',fact:'Simulated publication record'}]}
+      });
+    const warning = { id:'44000000-0000-0000-0000-000000000001',dependent_id:bookId(5),prerequisite_title:'An earlier expedition',
+      level:'strongly_advised',reason:'The earlier story introduces a relationship this book assumes.' };
+    const proposal = entry(32,'Dinosaurs in the Attic','Douglas Preston','','upcoming',null,
+      'Follow the expeditions behind the specimens and how they became part of a museum collection.',{
+        fiction_nonfiction:'Nonfiction',discovered:true,compatibility:8.6,
+        discovery:{...discovery.book.discovery,journey_fit:'Connects a field discovery to the museum that preserved it.'}
+      });
+    entries.splice(6,0,discovery);
+    const journey = { id,title:'Lost Worlds & Forgotten Civilisations',description:'Expeditions and historical mysteries through fiction and reportage.',
+      origin_reason:'Your notes on field archaeology kept returning to how discoveries are made.',state:'accepted',current_focus:true,revision:7,
+      progress:{read:2,total:entries.length},entries,order_warnings:[warning],
+      timeline:{entries:entries.slice(0,15),outside_current:false,order_warnings:[warning]},
+      history:[{id:'revision-1',recorded_at:'2026-11-30T10:00:00Z',action:'reorder',reason:'Moved The Lost City of Z earlier to fit your appetite for nonfiction.'}],
+      proposal:{id:'40000000-0000-0000-0000-000000000002',before_title:'Riptide',reason:'A museum history offers a different kind of fieldwork before the next thriller.',entries:[proposal]} };
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    const {calls}=await plannerApp(page,{journey,theme,recommendations:[{recommendation_id:'rec-1',id:'outside-fixture',title:'Beyond the Map',
+      authors:'Fixture Author',match_score_10:8.5,why_recommended:'A controlled recommendation fixture.'}]});
+    const timeline = page.getByRole('region',{name:'Browse reading journey'});
+    const home = page.getByRole('region',{name:'Reading Journey',exact:true});
+    await expect(home.getByText('218 of 404 pages')).toBeVisible();
+    await expect(home.getByText('Goodreads 4.09/5')).toHaveCount(1);
+    await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
+    expect(await timeline.evaluate(node=>node.scrollWidth>node.clientWidth)).toBe(true);
+    const visibleFocal = await timeline.evaluate(node=>{
+      const focal = node.querySelector('[data-timeline-focal]');
+      return focal.offsetLeft>=node.scrollLeft && focal.offsetLeft+focal.offsetWidth<=node.scrollLeft+node.clientWidth;
+    });
+    expect(visibleFocal).toBe(true);
+    await expect(home.locator('.journey-stop-copy a').filter({hasText:'Field Notes and Expedition Diaries'})).toHaveCount(1);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+    expect(calls.filter(call=>call.name==='read_thematic_paths')).toHaveLength(1);
+    if (process.env.READING_ROOM_MEASURE_JOURNEY) {
+      const result=await page.evaluate(()=>{
+        const main=document.querySelector('#app main');
+        const clone=main.cloneNode(true);
+        clone.querySelectorAll('img').forEach(img=>img.removeAttribute('src'));
+        const timeline=clone.querySelector('.home-journey');
+        const withTimeline=clone.innerHTML;
+        timeline.remove();
+        const withoutTimeline=clone.innerHTML;
+        const host=document.createElement('section');
+        host.style.cssText=`position:absolute;left:-10000px;top:0;width:${main.clientWidth}px;visibility:hidden`;
+        document.body.append(host);
+        const measure=markup=>{
+          const start=performance.now();
+          host.innerHTML=markup;
+          const height=host.offsetHeight;
+          const elapsed=performance.now()-start;
+          host.replaceChildren();
+          return {height,elapsed};
+        };
+        const pairs=Array.from({length:17},(_,i)=>i%2 ?
+          {with:measure(withTimeline),without:measure(withoutTimeline)} :
+          {without:measure(withoutTimeline),with:measure(withTimeline)}).slice(2);
+        host.remove();
+        const median=samples=>[...samples].sort((a,b)=>a-b)[7];
+        return {without_ms:median(pairs.map(p=>p.without.elapsed)),with_ms:median(pairs.map(p=>p.with.elapsed)),
+          added_ms:median(pairs.map(p=>p.with.elapsed-p.without.elapsed)),samples:pairs.length};
+      });
+      await testInfo.attach('home-layout-timing',{body:JSON.stringify(result),contentType:'application/json'});
+      console.log(`Phase 3E timing ${testInfo.project.name} ${theme} ${JSON.stringify(result)}`);
+    }
+    if (testInfo.project.name==='iphone') {
+      expect(await timeline.evaluate(node=>node.scrollLeft)).toBeGreaterThan(0);
+      await page.evaluate(()=>{window.scrollTo(0,0);});
+      const timelineBox = await timeline.boundingBox();
+      expect(timelineBox.width).toBeLessThanOrEqual(390);
+    }
+    if (testInfo.project.name==='desktop') {
+      await page.setViewportSize({width:1440,height:1080});
+      await timeline.evaluate(node=>{node.scrollLeft=0;});
+    }
+    await home.evaluate(node=>{
+      const dock=document.querySelector('.bottom-nav').getBoundingClientRect();
+      const top=innerWidth<=450 ? 90 : Math.min(innerHeight-node.offsetHeight-20,Math.max(100,dock.bottom+15));
+      window.scrollTo(0,window.scrollY+node.getBoundingClientRect().top-top);
+    });
+    await home.screenshot({path:testInfo.outputPath(`home-journey-${theme}.png`),animations:'disabled',scale:'css'});
+    await home.getByRole('button',{name:'Scroll to later books'}).click();
+    await expect.poll(()=>timeline.evaluate(node=>node.scrollLeft)).toBeGreaterThan(80);
+    await home.getByRole('link',{name:'View journey'}).click();
+    await expect(page.getByRole('heading',{name:journey.title,level:1})).toBeVisible();
+    await expect(page.getByText('Proposed position', {exact:false})).toContainText('Riptide');
+    await expect(page.getByText('Reader-pinned')).toBeVisible();
+    await page.getByText('Automatic ordering history').click();
+    await expect(page.getByText('Moved The Lost City of Z earlier',{exact:false})).toBeVisible();
+    await page.locator('.journey-review').getByText('Discovery assessment').click();
+    await expect(page.locator('.journey-review').getByText('The biographical groundwork takes some time.')).toBeVisible();
+    await page.locator('.journey-detail').screenshot({path:testInfo.outputPath(`journey-detail-${theme}.png`),animations:'disabled',scale:'css'});
+    await page.getByRole('button',{name:'Acknowledge reading order'}).click();
+    await expect(page.getByRole('dialog').getByText(warning.reason,{exact:false})).toBeVisible();
+    await page.getByRole('button',{name:'Read in my order'}).click();
+    await expect(page.getByRole('button',{name:'Acknowledge reading order'})).toHaveCount(0);
+    expect(calls.some(call=>call.name==='change_thematic_path' && call.args.p_action==='acknowledge')).toBe(true);
+    await page.getByRole('navigation',{name:'Main navigation'}).locator('[data-route="home"]').click();
+    await expect(home).toBeVisible();
+    journey.timeline.outside_current=true;
+    entries[2].book.reading_state='completed';
+    entries[2].book.completed=true;
+    await page.reload();
+    await expect(home.getByText('You’re currently reading outside this journey.')).toBeVisible();
+    await expect(home.locator('[data-timeline-focal]')).toContainText('The Lost City of Z');
+    expect(errors).toEqual([]);
+  });
 }
 
 test('real app refreshes before queue load, shows five and manages all reserves', async ({ page }) => {
