@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CHAPTER_MAP_FAILED_COOLDOWN_MS, CHAPTER_MAP_NOT_FOUND_COOLDOWN_MS, maybeMapCurrentChapters, shouldMapCurrentChapters } from '../../src/features/chapter-map.js';
+import { CHAPTER_MAP_FAILED_COOLDOWN_MS, CHAPTER_MAP_NOT_FOUND_COOLDOWN_MS, confirmedSectionLabel, maybeMapCurrentChapters, shouldMapCurrentChapters } from '../../src/features/chapter-map.js';
+
+test('only a current, generic and confirmed completed section is shown', () => {
+  const book = { id: 'book', overall_status: 'Currently Reading', current_page: 40, current_edition_id: 'copy' };
+  const safe = { ...book, chapter_encounter_verified: true, current_chapter_title: 'Chapter 2' };
+  assert.equal(confirmedSectionLabel(book, [safe]), 'Completed Chapter 2');
+  assert.equal(confirmedSectionLabel(book, [{ ...safe, current_chapter_title: 'The Unmasked Culprit' }]), '');
+  assert.equal(confirmedSectionLabel(book, [{ ...safe, chapter_encounter_verified: false }]), '');
+  assert.equal(confirmedSectionLabel(book, [{ ...safe, current_page: 41 }]), '');
+  assert.equal(confirmedSectionLabel(book, [{ ...safe, current_edition_id: 'other-copy' }]), '');
+});
 
 const now = Date.parse('2026-09-13T12:00:00Z');
 const row = overrides => ({ id: 'book-1', overall_status: 'Currently Reading', display_edition_id: 'edition-1', ...overrides });

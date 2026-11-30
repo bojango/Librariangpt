@@ -6,6 +6,7 @@ import { uiCopyHtml } from '../ui/copy.js';
 import { upNextMetadata, upNextReason, upNextSource } from '../features/up-next-metadata.js';
 import { currentlyReadingBooks } from '../utils/currently-reading.js';
 import { rankRecommendations, recommendationAssessment, recommendationAssessmentMeta } from '../features/recommendation-presentation.js';
+import { confirmedSectionLabel } from '../features/chapter-map.js';
 
 export { currentlyReadingBooks } from '../utils/currently-reading.js';
 
@@ -36,18 +37,9 @@ function shelf(title, books, route = '') {
   return `<section class="section"><div class="section-header"><h2>${esc(title)}</h2>${route ? `<button data-route="${route}">View all</button>` : ''}</div>${books.length ? `<div class="shelf">${books.map(bookCard).join('')}</div>` : '<div class="empty-shelf">Nothing here yet.</div>'}</section>`;
 }
 
-function chapterFor(state, bookId) {
-  const row = state.chapters.find(item => item.id === bookId);
-  if (!row) return '';
-  const number = String(row.current_chapter_number || '').trim();
-  const title = String(row.current_chapter_title || '').trim();
-  if (!number && !title) return '';
-  return title && number && title.toLowerCase() !== `chapter ${number}`.toLowerCase() ? `Chapter ${number}: ${title}` : title || `Chapter ${number}`;
-}
-
 function currentCard(book, state) {
   const pct = progressPct(book);
-  const chapter = chapterFor(state, book.id);
+  const chapter = confirmedSectionLabel(book, state.chapters);
   const title = currentTitlePresentation(book.title);
   const readingAge = readingAgeText(book.started_at);
   return `<section class="hero current-reading-card-v36" data-current-card="${book.id}" data-open-book="${book.id}">${cover(book, '', { eager: true, high: true })}<div class="hero-copy"><div class="current-reading-top"><p class="eyebrow current-reading-label">${uiCopyHtml('home.currentlyReading')}</p><h1${title.className ? ` class="${title.className}" data-title-variant="${title.className.replace('current-title-', '').replace('-v37', '')}" style="${title.style}"` : ''}>${esc(book.title)}</h1><div class="hero-author"><span>${esc(book.authors || '')}</span>${readingAge ? `<small class="current-reading-age"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 3.25h4A2.5 2.5 0 0 1 8 5.75v7a2.5 2.5 0 0 0-2.5-2.5h-4z"/><path d="M14.5 3.25h-4A2.5 2.5 0 0 0 8 5.75v7a2.5 2.5 0 0 1 2.5-2.5h4z"/></svg>${esc(readingAge)}</small>` : ''}</div></div><div class="current-reading-bottom"><div class="progress-block"><div class="progress-meta"><span>${esc(progressText(book))}</span><span>${book.total_pages ? `${Math.round(pct)}%` : ''}</span></div>${chapter ? `<div class="chapter-progress-line">${esc(chapter)}</div>` : ''}<div class="progress-track"><div class="progress-fill" data-progress-book="${book.id}" data-progress-value="${pct}" style="--progress:${pct}%"></div></div></div><div class="hero-actions"><button class="btn btn-primary" data-progress="${book.id}">${uiCopyHtml('home.updateProgress')}</button><button class="btn" data-open-book="${book.id}">${uiCopyHtml('home.openBook')}</button></div></div></div></section>`;

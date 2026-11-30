@@ -172,13 +172,13 @@ test('On order appears only when populated and is excluded from the Home Wishlis
   assert.doesNotMatch(withOrders.slice(wishlistStart, recentStart), /data-open-book="order"/);
 });
 
-test('current chapter renders only when supplied and Home never renders Librarian notes', () => {
+test('a confirmed completed chapter renders without its title and Home never renders Librarian notes', () => {
   const book = { id: 'current', title: 'Current', authors: 'Reader', overall_status: 'Currently Reading', current_page: 50, total_pages: 100 };
   const html = homeView(state({
     books: [book],
-    chapters: [{ id: 'current', current_chapter_number: '4', current_chapter_title: 'Return' }]
+    chapters: [{ id: 'current', current_page: 50, chapter_encounter_verified: true, current_chapter_title: 'Chapter 4' }]
   }));
-  assert.match(html, /Chapter 4: Return/);
+  assert.match(html, /Completed Chapter 4/);
   assert.doesNotMatch(html, /Librarian note|librarian-note|book-librarian-note/);
 
   const withoutContext = homeView(state({ books: [book] }));

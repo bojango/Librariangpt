@@ -39,7 +39,6 @@ import { createSupabaseDiagnosticUploader, diagnostics } from './diagnostics/dia
 import { connectServiceWorkerDiagnostics, diagnosticScrollTo, installDiagnosticsInstrumentation, recordCurrentTitleState, requestServiceWorkerDiagnosticSnapshot } from './diagnostics/instrumentation.js';
 import { diagnosticHistoryMarkup, diagnosticsMenuMarkup, openIssueMarker, syncTestIndicator } from './diagnostics/ui.js';
 import { isGoodreadsRefreshDue } from './utils/metadata.js';
-import { maybeMapCurrentChapters } from './features/chapter-map.js';
 import { activateAwardLogos } from './features/accolades.js';
 import { applyTheme, initialiseTheme, savedTheme, themeSelectorMarkup } from './ui/theme.js';
 import { FONT_OPTIONS, applyPreferences, cachePreferences, copySectionReset, effectiveAppearance, preferenceStatesEqual, readCachedPreferences, loadRemotePreferences, normalisePreferences, saveRemotePreferences, sectionReset, themeReset, updateAppearanceDraft, updateCopyDraft, validHex } from './ui/preferences.js';
@@ -569,10 +568,6 @@ async function loadSnapshot() {
     libraryLoaded = true;
     libraryLoadError = null;
     diagnostics.event('snapshot_load_complete', { duration_ms: Math.round(performance.now() - started), book_count: snapshot.books.length });
-    void maybeMapCurrentChapters(snapshot, {
-      invoke,
-      refresh: () => refresh({ quiet: true, scope: 'library' })
-    });
     return snapshot;
   }).catch(error => {
     if (generation === sessionGeneration && !libraryLoaded) libraryLoadError = error.message || 'Check your connection and retry.';
