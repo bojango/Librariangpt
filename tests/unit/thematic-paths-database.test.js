@@ -18,7 +18,7 @@ async function value(db, expression, args = []) {
   return (await db.query(`select ${expression} as value`, args)).rows[0].value;
 }
 
-async function setup(t) {
+async function setup(t, { phase3e = false } = {}) {
   const db = await plannerDb();
   t.after(() => db.close());
   for (const file of ['20260908080146_ai_recommendation_shelf.sql', '20261020205229_collections_reading_paths.sql',
@@ -26,6 +26,14 @@ async function setup(t) {
     '20261129133020_phase3_context_evidence.sql', '20261129141800_phase3_contextual_up_next.sql',
     '20261129144834_phase3_dynamic_recommendations.sql', '20261129163251_phase3_up_next_assessments.sql',
     '20261129163311_phase3_thematic_reading_paths.sql']) await db.exec(await readFile(`supabase/migrations/${file}`, 'utf8'));
+  if (phase3e) {
+    // The planner fixture starts after view dependencies have been installed.
+    const ratings = await readFile('supabase/migrations/20260907113807_add_reviews_public_ratings_and_precision_v3.sql', 'utf8');
+    const table = ratings.slice(ratings.indexOf('create table if not exists public.public_ratings'));
+    await db.exec(table.slice(0, table.indexOf(';') + 1));
+    await db.exec('alter table public.library_entries add column review_notes text');
+    await db.exec(await readFile('supabase/migrations/20261130092923_phase3e_proactive_librarian.sql', 'utf8'));
+  }
   for (const [index,[name,authors,kind]] of journey.entries()) {
     const id = bookId(index + 1);
     // The Lost City of Z starts with only a verified catalogue identity.
@@ -252,4 +260,223 @@ test('temporary, weak, duplicated and conflicting evidence cannot publish; reade
   await db.query("select set_config('request.jwt.claim.sub',$1,false)",[other]);
   await assert.rejects(pathRead(db),{code:'42501'});
   await assert.rejects(change(db,pending.path_id,1,'archive'),{code:'42501'});
+});
+
+test('Phase 3E replays expeditions through research, reader review, adaptive order and a fresh horizon', async t => {
+  const db = await setup(t, { phase3e: true });
+  const claim = async () => (await value(db, 'private.claim_librarian_discovery($1,3,false)', [owner])).items;
+  const status = () => value(db, 'private.librarian_discovery_status()');
+  const complete = (work,result) => value(db, 'private.publish_librarian_discovery($1,$2,$3,$4,$5,$6)',
+    [owner,work.scope,work.version,work.lease_token,work.fingerprint,result]);
+  const readPlan = id => value(db, 'private.librarian_journey_plan($1)', [id]);
+  const reorder = (p,key,order,ref) => value(db, 'private.reorder_librarian_journey($1,$2,$3,$4,$5,$6,$7,$8)',
+    [owner,p.path.id,key,p.path.revision,p.revision,order,'A reportage detour fits the reader’s current interest in nonfiction.',[ref]]);
+  assert.equal((await status()).pending,0);
+  await db.query("update public.reading_sessions set current_page=75 where book_id=$1 and status='Reading'", [bookId(3)]);
+  assert.deepEqual(await claim(),[]);
+
+  const monkeySession = await value(db, "(select id from public.reading_sessions where book_id=$1 and status='Completed')", [bookId(2)]);
+  const feedback = {
+    sentiment:'Positive',aspect:'Archaeological exploration',
+    reader_words:'The historical mystery, archaeological expedition and the lidar science were what I loved.',
+    interpretation:'Strong interest in expedition science and how a historical investigation works.',
+    strength:'Strong',confidence:'High',generalisable:true,stage:'Post-read'
+  };
+  const save = (key,session,book,fields=feedback) => value(db, 'private.save_recommendation_feedback($1,$2,$3,$4,$5)',
+    [owner,key,book,session,fields]);
+  const saved = await save('reader:monkey-god:1',monkeySession,bookId(2));
+  assert.equal((await status()).pending,1);
+  const work = (await claim())[0];
+  const ref = 'feedback:'+saved.feedback_id;
+  assert.ok(work.inputs.signals[ref]);
+  assert.deepEqual(await claim(),[]);
+  const unavailable = await value(db,'private.retry_librarian_discovery($1,$2,$3,$4,$5)',
+    [owner,work.scope,work.version,work.lease_token,'research_unavailable']);
+  assert.equal(unavailable,true);
+  assert.equal((await status()).research_unavailable,1);
+  assert.deepEqual(await claim(),[]);
+  assert.equal((await complete(work,{decision:'no_research_needed',reason:'Old lease',candidates:[]})).status,'stale');
+  await db.exec("update private.librarian_discovery_work set available_at=now()-interval '1 second'");
+  const retry = (await claim())[0];
+  assert.notEqual(work.lease_token,retry.lease_token);
+  const candidate = (title,authors,kind) => ({
+    title,authors,fiction_nonfiction:kind,narrative:'Field discovery drives the story, with alternating historical context.',
+    compatibility:'Directly engages with the reader’s enthusiasm for field investigation.',
+    appetite:'Good when the reader wants expedition science and a sustained narrative.',
+    journey_fit:'Broadens fieldwork across geography and time.',
+    potential_frustrations:'The narrative takes time to orient the reader before the field expedition.',
+    reading_order:'No evidence of an essential prerequisite in this controlled fixture.',
+    evidence_quality:'Controlled research fixture with a simulated source. This was not fetched externally.',
+    evidence_refs:[ref],sources:[{url:'https://example.test/phase3e-fixture',fact:'Simulated catalogue and book evidence.'}]
+  });
+  const result = {decision:'researched',reason:'The transferable interest is historical investigation, field archaeology and expedition science.',
+    research_sources:[{url:'https://example.test/phase3e-fixture',fact:'Simulated search.'}],
+    candidates:[
+      candidate('Riptide',['Douglas Preston','Lincoln Child'],'Fiction'),
+      candidate('The Lost City of Z',['David Grann'],'Nonfiction'),
+      {...candidate('Jungle of Stone',['William Carlsen'],'Nonfiction'),identifiers:{isbn13:'9780062407399'}},
+      candidate('Tyrannosaur Canyon',['Douglas Preston'],'Fiction')
+    ]};
+  const resolved = await value(db,'private.lookup_librarian_discoveries($1,$2)',
+    [owner,result.candidates.map(({title,authors,identifiers})=>({title,authors,identifiers}))]);
+  assert.equal(resolved[0].ownership,'On Order');
+  assert.equal(resolved[1].work_key,'lost-z');
+  assert.equal(resolved[2].book_id,null);
+  const registered = await complete(retry,result);
+  assert.equal(registered.status,'completed');
+  assert.equal((await complete(retry,result)).status,'duplicate');
+  assert.equal(registered.candidates[0].book_id,bookId(5));
+  assert.equal(registered.candidates[1].work_key,'lost-z');
+  assert.equal(registered.candidates[3].book_id,bookId(6));
+  const z = registered.candidates[1].book_id;
+  const newBook = registered.candidates[2].book_id;
+  assert.equal(await value(db,'(select count(*)::int from public.library_entries where book_id=$1)',[newBook]),0);
+  assert.equal(await value(db,'(select count(*)::int from public.books where title=$1)',['Riptide']),1);
+  assert.equal(await value(db,"(select book_id from public.collection_catalogue_books where key='lost-z')"),z);
+  const assessmentBatch = await value(db,'private.claim_recommendation_work($1,12)',[owner]);
+  const assessment = assessmentBatch.items.find(item=>item.recommendation_id===registered.candidates[2].recommendation_id);
+  assert.ok(assessment.evidence_refs.includes(ref));
+  const scored = await value(db,'private.publish_recommendation_assessment($1,$2,$3,$4,$5,$6,$7)',
+    [owner,assessment.recommendation_id,'phase3e:jungle-of-stone',assessment.version,assessment.lease_token,assessment.input_fingerprint,
+      {compatibility:{score:8.9,confidence:'Medium',reason:'Field documentation fits the reader’s feedback.',evidence_refs:[ref]},
+        relevance:{score:null,reason:null,evidence_refs:[]},themes:['Archaeological exploration']}]);
+  assert.equal(scored.status,'published');
+
+  const done = await save('reader:thunderhead:1',sessionId,bookId(1),{...feedback,reader_words:'Searching for a hidden historical settlement was the high point.'});
+  assert.ok(done.feedback_id);
+  await observe(db,'independent-expedition-observation');
+  await db.query("insert into public.library_entries(user_id,book_id,overall_status,ownership_status) values($1,$2,'Owned - Unread','Owned'),($1,$3,'Wishlist','On Order')",
+    [owner,bookId(6),z]);
+  await db.exec(`insert into public.books(title,fiction_nonfiction,primary_genre)
+    select 'Available unrelated '||n,'Fiction','Science Fiction' from generate_series(1,55) n;
+    insert into public.library_entries(user_id,book_id,overall_status,ownership_status,reading_priority)
+    select '${owner}',id,'Owned - Unread','Owned','High' from public.books where title like 'Available unrelated %';`);
+  let s = await snapshot(db);
+  const initial = proposalFor(s,[0,1,2,4,3,5]);
+  initial.entries.push({book_id:newBook,reasoning:'The early Maya expeditions make a distinct historical continuation.',evidence_refs:[ref]});
+  const draft = await publish(db,'phase3e:initial',s,initial);
+  assert.equal(draft.status,'proposed');
+  let path = (await change(db,draft.path_id,0,'accept',draft.proposal_id)).path;
+  assert.deepEqual(path.entries.slice(0,3).map(({book})=>book.reading_state),['completed','completed','current']);
+  assert.equal(path.entries.at(-1).book.discovery.journey_fit,result.candidates[2].journey_fit);
+  assert.equal(path.entries.at(-1).book.compatibility,8.9);
+  assert.equal(path.entries.at(-1).book.overall_status,null);
+  path = (await change(db,path.id,path.revision,'focus')).path;
+  assert.equal(path.current_focus,true);
+  const selected = (await pathRead(db))[0];
+  assert.equal(selected.timeline.outside_current,false);
+  assert.equal(selected.timeline.entries.find(e=>e.book.reading_state==='current').book.current_page,75);
+  let planner = await value(db,'private.librarian_up_next_snapshot()');
+  assert.equal(planner.candidates.length,48);
+  assert.ok(planner.candidates.some(b=>b.book_id===bookId(6)));
+  assert.ok(!planner.candidates.some(b=>b.book_id===newBook));
+
+  const tCanyon = path.entries.find(e=>e.book.book_id===bookId(6));
+  path = (await change(db,path.id,path.revision,'edit',null,{entry_id:tCanyon.id,pinned:true})).path;
+  const newPosition = path.entries.find(e=>e.book.book_id===bookId(6)).position;
+  const appetite = await observe(db,'nonfiction-now',{kind:'appetite',topic_key:'nonfiction',summary:'I want nonfiction next.',
+    expires_at:new Date(Date.now()+86400000).toISOString()});
+  let plan = await readPlan(path.id);
+  const riptide = path.entries.find(e=>e.book.book_id===bookId(5));
+  const lostZ = path.entries.find(e=>e.book.book_id===z);
+  const jungle = path.entries.find(e=>e.book.book_id===newBook);
+  const request = [lostZ.id,riptide.id,jungle.id];
+  const reordered = await reorder(plan,'phase3e:nonfiction',request,'context:'+appetite);
+  assert.equal(reordered.status,'applied');
+  assert.equal((await reorder(plan,'phase3e:nonfiction',request,'context:'+appetite)).status,'duplicate');
+  assert.equal((await reorder(plan,'phase3e:stale',request,'context:'+appetite)).status,'stale');
+  path = await pathRead(db,path.id);
+  assert.equal(path.entries.find(e=>e.id===tCanyon.id).position,newPosition);
+  assert.deepEqual(path.entries.slice(3).map(e=>e.book.title),['The Lost City of Z','Riptide','Tyrannosaur Canyon','Jungle of Stone']);
+  assert.equal(path.history.find(h=>h.action==='reorder').reason,'A reportage detour fits the reader’s current interest in nonfiction.');
+  planner = await value(db,'private.librarian_up_next_snapshot()');
+  const upNext = await value(db,'private.publish_librarian_up_next($1,$2,$3,$4,$5)',[owner,
+    'phase3e:available-detour',planner.revision,planner.expires_at,[{
+      book_id:bookId(6),reason:'An available field-science thriller while the nonfiction prospect is on order.',
+      confidence:'Medium',evidence_refs:['context:'+appetite]
+    }]]);
+  assert.equal(upNext.status,'published');
+  assert.equal(upNext.queue.find(item=>item.position===1)?.book_id,bookId(6));
+  assert.equal((await pathRead(db,path.id)).entries[3].book.book_id,z);
+
+  const dependency = (before,after,version,level) => value(db,'private.publish_reading_order_dependency($1,$2,$3,$4,$5,$6,$7)',
+    [owner,before,after,version,level,'The earlier story establishes a relationship that the later story assumes.',
+      [{url:'https://example.test/phase3e-sequence',fact:'Simulated dependency for tests only.'}]]);
+  const required = await dependency(z,bookId(5),0,'essential');
+  assert.equal(required.status,'published');
+  assert.equal((await dependency(bookId(5),z,0,'essential')).status,'cyclic');
+  plan = await readPlan(path.id);
+  assert.equal((await reorder(plan,'phase3e:unsafe',[riptide.id,lostZ.id,jungle.id],'context:'+appetite)).status,'dependency_blocked');
+  const move = {entry_id:riptide.id,direction:-1};
+  const prompted = await change(db,path.id,path.revision,'edit',null,move);
+  assert.deepEqual(prompted.warnings.map(w=>w.id),[required.dependency_id]);
+  planner = await value(db,'private.librarian_up_next_snapshot()');
+  assert.ok(!planner.candidates.some(b=>b.book_id===bookId(5)));
+  path = (await change(db,path.id,path.revision,'edit',null,{...move,acknowledge:[required.dependency_id]})).path;
+  assert.equal(path.entries.find(e=>e.id===riptide.id).reader_pinned,true);
+  assert.equal(path.entries.find(e=>e.id===lostZ.id).reader_pinned,false);
+  assert.equal(path.order_warnings.length,0);
+  assert.equal((await dependency(z,bookId(5),0,'essential')).status,'duplicate');
+  const advisory = await dependency(bookId(1),newBook,0,'beneficial');
+  assert.equal(advisory.status,'published');
+  planner = await value(db,'private.librarian_up_next_snapshot()');
+  assert.ok(planner.candidates.some(b=>b.book_id===bookId(5)));
+
+  await db.query("update public.reading_sessions set status='Completed',completed_at=now() where book_id=$1 and status='Reading'", [bookId(3)]);
+  const sf = await value(db,"(select id from public.books where title='Available unrelated 1')");
+  await db.query("insert into public.reading_sessions(user_id,book_id,status,started_at) values($1,$2,'Reading',now())", [owner,sf]);
+  const outside = (await pathRead(db))[0];
+  assert.equal(outside.state,'accepted');
+  assert.equal(outside.current_focus,true);
+  assert.equal(outside.timeline.outside_current,true);
+  assert.notEqual(outside.timeline.entries[0].book.book_id,sf);
+  const scienceJourney = (await db.query(`insert into public.reading_paths(user_id,kind,topic_key,title,description,origin_reason,state)
+    values($1,'thematic','science-fiction','Science fiction','A second open journey.','A separate sustained interest.','accepted') returning id`,[owner])).rows[0].id;
+  const open = (await pathRead(db)).filter(p=>p.state==='accepted');
+  assert.equal(open.length,2);
+  assert.deepEqual(open.filter(p=>p.timeline).map(p=>p.id),[path.id]);
+  assert.equal(open.find(p=>p.id===scienceJourney).current_focus,false);
+
+  // The next discovery can be inserted before an upcoming slot without moving either pin.
+  await db.query("insert into public.books(id,title,fiction_nonfiction) values($1,'Field Notes on Stone','Nonfiction')",[bookId(81)]);
+  s = await snapshot(db,path.id);
+  const extension = {entries:[{book_id:bookId(81),reasoning:'Offers a change from treasure hunts to field notes.',evidence_refs:[ref]}],
+    insert_before:jungle.id,reason:'Alternate nonfiction field methods with expedition suspense.',evidence_refs:s.evidence.filter(e=>e.supports).map(e=>e.ref)};
+  const proposed = await publish(db,'phase3e:insertion',s,extension,path.id,path.revision);
+  assert.equal(proposed.status,'proposed');
+  assert.equal((await pathRead(db,path.id)).proposal.before_title,'Jungle of Stone');
+  path = (await change(db,path.id,path.revision,'accept',proposed.proposal_id)).path;
+  assert.deepEqual(path.entries.slice(-2).map(e=>e.book.title),['Field Notes on Stone','Jungle of Stone']);
+  assert.equal(path.entries.find(e=>e.id===tCanyon.id).position,newPosition);
+  const skip = {entries:[],reason:extension.reason,evidence_refs:extension.evidence_refs,
+    updates:[{entry_id:jungle.id,skip:true,reasoning:'The new field notes offer more variety.',evidence_refs:[ref]}]};
+  const skipProposal = await publish(db,'phase3e:proposed-skip',await snapshot(db,path.id),skip,path.id,path.revision);
+  assert.equal(skipProposal.status,'proposed');
+  assert.equal((await pathRead(db,path.id)).entries.find(e=>e.id===jungle.id).selection,'recommended');
+  path = (await change(db,path.id,path.revision,'decline',skipProposal.proposal_id)).path;
+  await assert.rejects(publish(db,'phase3e:declined-skip',await snapshot(db,path.id),skip,path.id,path.revision),{code:'22023'});
+
+  for (const book of [bookId(5),z,bookId(6)]) {
+    await db.query("insert into public.reading_sessions(user_id,book_id,status,started_at,completed_at) values($1,$2,'Completed',now()-interval '1 day',now())", [owner,book]);
+  }
+  assert.equal((await status()).short_journeys,1);
+  const run = await claim();
+  const horizon = run.find(item=>item.scope==='journey:'+path.id) || (await claim()).find(item=>item.scope==='journey:'+path.id);
+  assert.ok(horizon);
+  const noChange = {decision:'no_research_needed',reason:'The two remaining books already provide variety.',candidates:[]};
+  assert.equal((await complete(horizon,noChange)).status,'completed');
+  assert.equal((await status()).short_journeys,0);
+  assert.equal((await change(db,path.id,path.revision,'pause')).path.current_focus,false);
+  assert.equal((await claim()).some(item=>item.scope==='journey:'+path.id),false);
+});
+
+test('Phase 3E hides private writers and rejects unrelated owners', async t => {
+  const db = await setup(t,{phase3e:true});
+  await assert.rejects(value(db,'private.claim_librarian_discovery($1,2,false)',[other]),{code:'42501'});
+  await db.exec('set role authenticated');
+  await assert.rejects(value(db,'private.librarian_discovery_status()'),{code:'42501'});
+  assert.deepEqual(await pathRead(db),[]);
+  await db.exec('reset role');
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)",[other]);
+  await assert.rejects(pathRead(db),{code:'42501'});
 });

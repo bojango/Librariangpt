@@ -8,11 +8,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const [bin, archive, applyFile, jwtFixture, previousApplyFile] = process.argv.slice(2);
 assert.ok(bin && archive && applyFile && jwtFixture && previousApplyFile,
-  'Usage: node scripts/verify-phase-three-postgres.mjs <PostgreSQL bin> <archive> <apply SQL> <JWT fixture library> <previous approved apply SQL>');
+  'Usage: node scripts/verify-phase-three-postgres.mjs <PostgreSQL bin> <archive> <apply SQL> <JWT fixture library> <previous approved apply SQL|--phase3e>');
+const phase3e = previousApplyFile === '--phase3e';
 const fixtureLibrary = (await realpath(jwtFixture)).replaceAll('\\','/');
 assert.ok(!/['\r\n,]/.test(fixtureLibrary), 'Use a fixture library path without configuration delimiters');
 const executable = name => resolve(bin, name + (process.platform === 'win32' ? '.exe' : ''));
-const root = resolve('output/phase3-release-private');
+const root = resolve(phase3e ? 'output/phase3e-rehearsal' : 'output/phase3-release-private');
 await mkdir(root, { recursive: true });
 const work = await mkdtemp(join(root, 'isolated-'));
 const data = join(work, 'db');
@@ -334,6 +335,70 @@ try {
     assert.notEqual(denial.status,0);
     assert.match(denial.stderr,/permission denied to set parameter/);
   }
+  if (phase3e) {
+    assert.equal(schemaOnly,true,'Phase 3E rehearsal expects a fresh schema-only export');
+    const owner = '10000000-0000-4000-8000-000000000001';
+    const stranger = '10000000-0000-4000-8000-000000000002';
+    psql(`insert into auth.users(id) values ('${owner}'),('${stranger}');
+      insert into private.app_state(owner_user_id) values ('${owner}');`);
+    const originals = protectedData();
+    const migration = await readFile(resolve(applyFile),'utf8');
+    assert.doesNotMatch(migration,/request\.jwt\.claim(?:s|\.sub)/i);
+    const runMigration = ending => migrate('set role postgres; begin;\n'+migration+'\n'+ending+';');
+    runMigration('rollback');
+    assert.equal(psql("select to_regclass('private.librarian_discovery_work') is null"),'t');
+    const start = performance.now();
+    runMigration('commit');
+    const applyMs = Math.round(performance.now()-start);
+    assert.deepEqual(protectedData(), originals);
+    const quiet = value('select private.librarian_discovery_status()');
+    assert.equal(quiet.pending,0);
+    assert.equal(quiet.owner_id,owner);
+    assert.equal(browser(owner,'select public.read_thematic_paths()'),'[]');
+    assert.match(attemptSql(browserTransaction(stranger,'select public.read_thematic_paths()'),'authenticator').stderr,/not authorized/i);
+    assert.match(attemptSql(browserTransaction(owner,'select private.librarian_discovery_status()'),'authenticator').stderr,/permission denied/i);
+    assert.match(attemptSql("select private.claim_librarian_discovery('"+stranger+"',2,false)").stderr,/owner mismatch/i);
+    const grants = value(`select jsonb_build_object(
+      'private_endpoints',(select count(*) from pg_proc where pronamespace='private'::regnamespace and proname in
+        ('claim_librarian_discovery','publish_librarian_discovery','retry_librarian_discovery','lookup_librarian_discoveries',
+         'reorder_librarian_journey','publish_reading_order_dependency')),
+      'leaked_endpoints',(select count(*) from pg_proc p cross join (values('anon'),('authenticated'),('service_role')) role(name)
+        where p.pronamespace='private'::regnamespace and p.proname in
+        ('claim_librarian_discovery','publish_librarian_discovery','retry_librarian_discovery','lookup_librarian_discoveries',
+         'reorder_librarian_journey','publish_reading_order_dependency')
+        and has_function_privilege(role.name,p.oid,'execute')),
+      'missing_rls',(select count(*) from pg_class where relnamespace='private'::regnamespace
+        and relname in ('librarian_discovery_work','librarian_discovery_receipts','librarian_discovery_identifiers',
+                        'reading_order_dependencies','reading_order_overrides') and not relrowsecurity));`);
+    assert.deepEqual(grants,{private_endpoints:6,leaked_endpoints:0,missing_rls:0});
+    const pathId = psql(`insert into public.reading_paths(user_id,kind,topic_key,title,description,origin_reason,state,current_focus)
+      values('${owner}','thematic','expedition-science','Expedition science','An isolated reading journey.',
+        'A controlled fixture for query measurement.','accepted',true) returning id`);
+    psql(`insert into public.books(title,fiction_nonfiction)
+        select 'Rehearsal book '||n,'Nonfiction' from generate_series(1,40) n;
+      insert into public.reading_path_entries(path_id,user_id,book_id,position,selection,reasoning)
+        select '${pathId}','${owner}',id,row_number() over(order by title),'recommended','Controlled fixture'
+          from public.books order by title;
+      insert into public.library_entries(user_id,book_id,overall_status,ownership_status,total_pages)
+        select '${owner}',e.book_id,case when e.position<=12 then 'Read' when e.position=13 then 'Currently Reading'
+          else 'Owned - Unread' end,'Owned',350 from public.reading_path_entries e where e.path_id='${pathId}';
+      insert into public.reading_sessions(user_id,book_id,status,started_at,current_page,total_pages)
+        select '${owner}',e.book_id,'Reading',now(),62,350 from public.reading_path_entries e
+        where e.path_id='${pathId}' and e.position=13;`);
+    const baseline = browserValue(owner,`select private.read_thematic_paths(null::uuid)`);
+    assert.equal(baseline[0].timeline.entries.length,25);
+    assert.equal(baseline[0].timeline.entries.find(entry=>entry.book.reading_state==='current').book.current_page,62);
+    const timing = {
+      home_projection:measure(owner,'select public.read_thematic_paths()',{authenticated:true}),
+      summary_without_timeline:measure(owner,`select private.thematic_path_card('${owner}',p,false)
+        from public.reading_paths p where id='${pathId}'`),
+      detail:measure(owner,`select public.read_thematic_paths('${pathId}')`,{authenticated:true}),
+      discovery_poll:measure(owner,'select private.librarian_discovery_status()'),
+      timeline_response_bytes:Buffer.byteLength(JSON.stringify(baseline))
+    };
+    assert.equal(value(`select private.librarian_journey_plan('${pathId}')`).path.entries.length,40);
+    console.log(JSON.stringify({schemaOnly,applyMs,restrictions,grants,timing},null,2));
+  } else {
   const legacy = catalogue();
   const verify = () => psql('', ['-f', 'supabase/operations/verify-phase-three.sql']);
   verify();
@@ -462,6 +527,7 @@ try {
   }
   const concurrency = schemaOnly ? await checkConcurrency(owner,foreign) : null;
   console.log(JSON.stringify({schemaOnly,applyMs,restrictions,previousPackageDenied:true,counters,ready,guards,before,afterPerf,concurrency},null,2));
+  }
 } finally {
   if (started) run('pg_ctl',[...cluster,'-m','fast','stop']);
 }

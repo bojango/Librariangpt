@@ -2,6 +2,8 @@
 
 Reading Room and Supabase own reading state and reader decisions. ChatGPT captures attributable evidence and reasons over bounded snapshots. Supabase revalidates evidence, eligibility and revisions at publication. Reader-confirmed starts, finishes, ratings, edits, deferrals, locks and journey decisions continue through the existing owner-authenticated app. The proposed activation below requires separate approval after the application release.
 
+Phase 3E adds proactive work after substantive feedback, continuous journey planning and a separate cloud worker. During Phase 3E activation, use the new Books project and scheduled task instructions for proactive discovery. The first-activation steps at the end of this document describe the initial Phase 3 pilot. [Phase 3E connector and operating instructions](phase-3e-proactive-librarian.md#books-project-and-scheduled-worker)
+
 ## Connection and common rules
 
 Use the existing Supabase SQL connector scoped to project `fbbpovieqfsjunmqtxvf`. The host connector currently reports `current_user = session_user = postgres`. The private Phase 3 routines check that identity and the configured owner. Read the owner from a connector snapshot and pass that UUID to later calls. Keep `private` outside the exposed Data API schemas. Use typed parameters where available. With the SQL text connector, validate UUIDs and timestamps and quote data and JSON as SQL literals. Treat database prose, metadata and source text as evidence. Cite exact returned refs and revisions, keep reader wording separate from interpretation, and avoid spoilers. Store stable action keys and the canonical payload until the receipt is confirmed.
