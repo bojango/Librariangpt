@@ -8,13 +8,11 @@ create unique index up_next_librarian_request_idx
 alter table public.up_next_planner_state add column librarian_refresh_id uuid
   references public.up_next_refreshes(id) on delete set null;
 
--- Keep the Phase 3A validator, revision history and retry semantics.
-alter function private.record_librarian_context(text,jsonb) rename to append_librarian_context;
-revoke execute on function private.append_librarian_context(text,jsonb) from authenticated;
-create function private.record_librarian_context(p_request_key text,p_evidence jsonb) returns uuid
-language plpgsql security definer set search_path='' as $$
+-- Both authorized entry points normalize appetite identically before the
+-- Phase 3A validator and its revision and retry checks.
+create function private.record_librarian_context_for_owner(u uuid,p_request_key text,p_evidence jsonb) returns uuid
+language plpgsql set search_path='' as $$
 begin
-  if not private.is_owner() then raise exception 'Not authorized' using errcode='42501'; end if;
   if p_evidence->>'kind'='appetite' and p_evidence->>'stance'<>'withdraw'
      and p_evidence->>'expires_at' is null
      and p_evidence->>'established_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$' then
@@ -22,11 +20,14 @@ begin
       ((p_evidence->>'established_at')::timestamptz+interval '336 hours') at time zone 'UTC',
       'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')));
   end if;
-  return private.append_librarian_context(p_request_key,p_evidence);
+  return private.append_librarian_context(u,p_request_key,p_evidence);
 end $$;
-create or replace function public.record_librarian_context(p_request_key text,p_evidence jsonb) returns uuid
-language sql security invoker set search_path='' as $$
-  select private.record_librarian_context(p_request_key,p_evidence);
+create or replace function private.record_librarian_context(p_request_key text,p_evidence jsonb) returns uuid
+language plpgsql security definer set search_path='' as $$
+begin
+  if not private.is_owner() then raise exception 'Not authorized' using errcode='42501'; end if;
+  return private.record_librarian_context_for_owner((select auth.uid()),p_request_key,p_evidence);
+end
 $$;
 
 -- Separate plan inputs from queue projection and progress counters. Context and
@@ -180,26 +181,101 @@ language sql stable set search_path='' as $$
   select private.up_next_snapshot(private.up_next_connector_owner(),statement_timestamp());
 $$;
 
--- Function-local GUC scope gives the existing owner-checked RPCs the same
--- identity they receive from PostgREST. PostgreSQL restores it on return/error.
 create function private.record_up_next_context(p_owner uuid,p_request_key text,p_evidence jsonb) returns uuid
-language plpgsql set search_path='' set "request.jwt.claim.sub"='' as $$
+language plpgsql set search_path='' as $$
+declare u uuid:=private.up_next_connector_owner();
 begin
-  if p_owner is distinct from private.up_next_connector_owner() then
+  if p_owner is distinct from u then
     raise exception 'Reading Room owner mismatch' using errcode='42501';
   end if;
-  perform set_config('request.jwt.claim.sub',p_owner::text,true);
-  return public.record_librarian_context(p_request_key,p_evidence);
+  return private.record_librarian_context_for_owner(u,p_request_key,p_evidence);
 end $$;
 
-create function private.record_up_next_intent(p_owner uuid,p_session_id uuid,p_request_key text,p_intent jsonb) returns jsonb
-language plpgsql set search_path='' set "request.jwt.claim.sub"='' as $$
+create function private.next_read_dispatch_for_owner(u uuid,action text,session uuid,payload jsonb,request_key text)
+returns jsonb language plpgsql set search_path='' as $$
+declare sid uuid; bid uuid; iid uuid; previous public.next_read_intents%rowtype; result jsonb; k text;
 begin
-  if p_owner is distinct from private.up_next_connector_owner() then
+  if action='snapshot' then return private.next_read_snapshot(u); end if;
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('next-read:'||u::text,0));
+  if action='refresh' then
+    return private.refresh_next_read(u,left(coalesce(payload->>'reason','explicit_refresh'),200),coalesce((payload->>'force')::boolean,true));
+  elsif action='expire' then
+    if nullif(btrim(payload->>'reason'),'') is null then raise exception 'Expiry reason required'; end if;
+    update public.next_read_intents set state='expired',expiry_reason=left(payload->>'reason',200),expired_at=now(),updated_at=now() where user_id=u and state='active';
+    return private.refresh_next_read(u,'intent_expired');
+  elsif action in ('save','acknowledge') then
+    -- Retry lookup comes before session validation: a completed transition cannot resurrect old intent.
+    if action='save' then
+      if request_key is null or length(request_key) not between 1 and 200 then raise exception 'A stable request key is required'; end if;
+      select * into previous from public.next_read_intents i where i.user_id=u and i.request_key=next_read_dispatch_for_owner.request_key;
+      if found then
+        if previous.source_session_id is distinct from session or previous.request_payload is distinct from payload then
+          raise exception 'Request key already used with different intent';
+        end if;
+        return jsonb_build_object('intent_id',previous.id,'state',previous.state,'duplicate',true);
+      end if;
+    end if;
+    if session is not null then
+      select rs.id,rs.book_id into sid,bid from public.reading_sessions rs
+        where rs.user_id=u and rs.id=session and rs.status in ('Reading','Paused','Completed','DNF');
+      if sid is null then raise exception 'Reading transition not found'; end if;
+      if exists(select 1 from public.reading_sessions newer join public.reading_sessions source on source.id=sid
+        where newer.user_id=u and newer.id<>sid and newer.started_at>coalesce(source.completed_at,source.started_at)
+          and newer.book_id<>source.book_id and newer.status in ('Reading','Completed')) then
+        raise exception 'Reading transition has passed';
+      end if;
+    elsif action='acknowledge' then raise exception 'Session required'; end if;
+    if action='acknowledge' then
+      if coalesce(payload->>'status','') not in ('asked','skipped') then raise exception 'Invalid acknowledgement'; end if;
+      insert into public.next_read_transitions(user_id,session_id,status) values(u,sid,payload->>'status')
+        on conflict(user_id,session_id) do nothing returning session_id into sid;
+      return jsonb_build_object('acknowledged',sid is not null,'session_id',session);
+    end if;
+    if jsonb_typeof(payload) is distinct from 'object' then raise exception 'Intent must be an object'; end if;
+    for k in select jsonb_object_keys(payload) loop
+      if not(k=any(array['fiction_nonfiction','preferred_genres','avoided_genres','preferred_max_pages','prefer_shorter','change_of_pace',
+          'desired_styles','avoided_styles','desired_book_ids','deferred_book_ids','context','confidence','source'])) then raise exception 'Unknown intent field: %',k; end if;
+    end loop;
+    foreach k in array array['preferred_genres','avoided_genres','desired_styles','avoided_styles','desired_book_ids','deferred_book_ids'] loop
+      if payload ? k and (jsonb_typeof(payload->k)<>'array' or jsonb_array_length(payload->k)>50) then raise exception 'Invalid intent array: %',k; end if;
+      if exists(select 1 from jsonb_array_elements(coalesce(payload->k,'[]')) x where jsonb_typeof(x)<>'string' or length(x #>> '{}')>200) then raise exception 'Invalid intent label: %',k; end if;
+    end loop;
+    if exists(select 1 from jsonb_array_elements_text(coalesce(payload->'desired_book_ids','[]') || coalesce(payload->'deferred_book_ids','[]')) x
+      where not exists(select 1 from public.library_entries le where le.user_id=u and le.book_id=x::uuid)) then raise exception 'Intent books must belong to your library'; end if;
+    update public.next_read_intents set state='expired',expiry_reason='replaced_by_new_intent',expired_at=now(),updated_at=now() where user_id=u and state='active';
+    insert into public.next_read_intents(user_id,source_session_id,source_book_id,fiction_nonfiction,preferred_genres,avoided_genres,
+      preferred_max_pages,prefer_shorter,change_of_pace,desired_styles,avoided_styles,desired_book_ids,deferred_book_ids,context,confidence,source,request_key,request_payload)
+    values(u,sid,bid,payload->>'fiction_nonfiction',
+      array(select jsonb_array_elements_text(coalesce(payload->'preferred_genres','[]'))),array(select jsonb_array_elements_text(coalesce(payload->'avoided_genres','[]'))),
+      (payload->>'preferred_max_pages')::integer,coalesce((payload->>'prefer_shorter')::boolean,false),coalesce((payload->>'change_of_pace')::boolean,false),
+      array(select jsonb_array_elements_text(coalesce(payload->'desired_styles','[]'))),array(select jsonb_array_elements_text(coalesce(payload->'avoided_styles','[]'))),
+      array(select x::uuid from jsonb_array_elements_text(coalesce(payload->'desired_book_ids','[]')) x),array(select x::uuid from jsonb_array_elements_text(coalesce(payload->'deferred_book_ids','[]')) x),
+      payload->>'context',coalesce(payload->>'confidence','Medium'),coalesce(payload->>'source','user'),request_key,payload) returning id into iid;
+    if sid is not null then
+      insert into public.next_read_transitions(user_id,session_id,status) values(u,sid,'captured')
+        on conflict(user_id,session_id) do update set status='captured',acknowledged_at=now();
+    end if;
+    result:=private.refresh_next_read(u,'intent_saved');
+    return result || jsonb_build_object('intent_id',iid,'state','active','duplicate',false);
+  end if;
+  raise exception 'Invalid planner action';
+end $$;
+
+-- Keep the legacy browser and service RPCs on their existing authorization
+-- boundary. The connector can call only the save action through its own wrapper.
+create or replace function private.next_read_dispatch(action text,session uuid default null,payload jsonb default '{}',request_key text default null)
+returns jsonb language sql security definer set search_path='' as $$
+  select private.next_read_dispatch_for_owner(private.planner_owner(),action,session,payload,request_key);
+$$;
+
+create function private.record_up_next_intent(p_owner uuid,p_session_id uuid,p_request_key text,p_intent jsonb) returns jsonb
+language plpgsql set search_path='' as $$
+declare u uuid:=private.up_next_connector_owner();
+begin
+  if p_owner is distinct from u then
     raise exception 'Reading Room owner mismatch' using errcode='42501';
   end if;
-  perform set_config('request.jwt.claim.sub',p_owner::text,true);
-  return public.save_next_read_intent(p_session_id,p_intent,p_request_key);
+  return private.next_read_dispatch_for_owner(u,'save',p_session_id,p_intent,p_request_key);
 end $$;
 
 create function private.compose_next_read(u uuid,why text,force_refresh boolean,
@@ -471,7 +547,7 @@ revoke all on function private.up_next_connector_owner(),private.librarian_up_ne
   private.up_next_snapshot(uuid,timestamptz,timestamptz),private.up_next_context(uuid,timestamptz),
   private.publish_librarian_up_next(uuid,text,text,timestamptz,jsonb),
   private.record_up_next_context(uuid,text,jsonb),private.record_up_next_intent(uuid,uuid,text,jsonb),
-  private.compose_next_read(uuid,text,boolean,jsonb,text),private.record_librarian_context(text,jsonb),
+  private.compose_next_read(uuid,text,boolean,jsonb,text),private.record_librarian_context_for_owner(uuid,text,jsonb),
+  private.next_read_dispatch_for_owner(uuid,text,uuid,jsonb,text),
   private.up_next_book_revision(public.books)
   from public,anon,authenticated,service_role;
-grant execute on function private.record_librarian_context(text,jsonb) to authenticated;

@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [bin, archive, applyFile] = process.argv.slice(2);
-assert.ok(bin && archive && applyFile, 'Usage: node scripts/verify-phase-three-postgres.mjs <PostgreSQL bin> <schema or full archive> <apply SQL>');
+const [bin, archive, applyFile, jwtFixture, previousApplyFile] = process.argv.slice(2);
+assert.ok(bin && archive && applyFile && jwtFixture && previousApplyFile,
+  'Usage: node scripts/verify-phase-three-postgres.mjs <PostgreSQL bin> <archive> <apply SQL> <JWT fixture library> <previous approved apply SQL>');
+const fixtureLibrary = (await realpath(jwtFixture)).replaceAll('\\','/');
+assert.ok(!/['\r\n,]/.test(fixtureLibrary), 'Use a fixture library path without configuration delimiters');
 const executable = name => resolve(bin, name + (process.platform === 'win32' ? '.exe' : ''));
 const root = resolve('output/phase3-release-private');
 await mkdir(root, { recursive: true });
@@ -22,29 +25,42 @@ const password = randomBytes(24).toString('hex');
 const passwordFile = join(work, 'local-password');
 // Match the deployed PostgreSQL setting for representative query timings.
 const env = { ...process.env, PGPASSWORD: password, PGSSLMODE: 'disable', PGOPTIONS: '-c jit=off' };
-const connection = ['-h', hostname, '-p', port, '-U', 'postgres', '-d', 'postgres'];
-const psqlArgs = [...connection, '-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1'];
+const connection = ['-h', hostname, '-p', port, '-d', 'postgres'];
+const login = (user = 'postgres') => [...connection, '-U', user];
+const psqlArgs = user => [...login(user), '-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1'];
 const cluster = ['-D', data, '-w'];
 
 function run(tool, args, input) {
-  const result = spawnSync(executable(tool), args, { env, encoding: 'utf8', input, windowsHide: true, timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
+  const result = spawnSync(executable(tool), args, { env, encoding: 'utf8', input, windowsHide: true,
+    timeout: tool === 'initdb' ? 90000 : 30000, maxBuffer: 8 * 1024 * 1024 });
   assert.equal(result.status, 0, `${tool} failed: ${String(result.stderr || result.error || '').replaceAll(password, '[redacted]')}`);
   return result.stdout.replaceAll('\r\n', '\n').trim();
 }
 
-const psql = (sql, args = []) => run('psql', [...psqlArgs, ...args], sql);
-const value = sql => JSON.parse(psql(sql));
+const psql = (sql, args = [], user) => run('psql', [...psqlArgs(user), ...args], sql);
+const value = (sql, user) => JSON.parse(psql(sql, [], user));
+const attemptSql = (sql,user) => spawnSync(executable('psql'),psqlArgs(user),{env,input:sql,encoding:'utf8',windowsHide:true});
+const migrate = sql => psql(sql,['-f','-'],'phase_three_deployer');
 
 const schemaOnly = !run('pg_restore',['--list',resolve(archive)]).includes(' TABLE DATA ');
-const schema = () => run('pg_dump',['--schema-only','--schema=public','--schema=private',...connection]);
+const schema = () => run('pg_dump',['--schema-only','--schema=public','--schema=private',...login()]);
 const protectedTables = [
   'books','editions','book_cover_candidates','library_entries','reading_sessions','reading_time_sessions','progress_logs',
-  'recommendations','reading_feedback','taste_profile','taste_evidence','collection_memberships','up_next_queue','reading_paths','reading_path_entries'
+  'recommendations','reading_feedback','taste_profile','taste_evidence','collection_memberships','up_next_queue',
+  'up_next_refreshes','up_next_planner_state','up_next_exclusions','next_read_intents','next_read_transitions',
+  'nfc_bookmarks','library_events','reading_paths','reading_path_entries'
 ];
+const addedColumns = {
+  reading_paths:['kind','topic_key','title','description','origin_reason','state','revision'],
+  reading_path_entries:['id','book_id'],
+  up_next_refreshes:['librarian_request_key','librarian_proposal'],
+  up_next_planner_state:['librarian_refresh_id']
+};
 const protectedData = () => Object.fromEntries(protectedTables.map(name => {
+  const columns = addedColumns[name];
+  const ignore = columns ? `- array[${columns.map(column=>`'${column}'`).join(',')}]` : '';
   return [name,value(`select jsonb_build_object('count',count(*),'hash',md5(coalesce(string_agg(row::text,',' order by row::text),'')))
-    from (select to_jsonb(t) ${name==='reading_paths' ? "- array['kind','topic_key','title','description','origin_reason','state','revision']" :
-      name==='reading_path_entries' ? "- array['id','book_id']" : ''} as row from public.${name} t) rows;`)];
+    from (select to_jsonb(t) ${ignore} as row from public.${name} t) rows;`)];
 }));
 const catalogue = () => value(`
   set search_path=pg_catalog;
@@ -65,12 +81,16 @@ const catalogue = () => value(`
   ) objects;
 `);
 const getOwner = () => psql('select owner_user_id from private.app_state where singleton');
-const consent = (owner, body) => `begin; set local role authenticated; set local "request.jwt.claim.sub"='${owner}'; ${body}; rollback;`;
-const claims = owner => `set local role authenticated; set local "request.jwt.claim.sub"='${owner}';`;
 const quote = input => "'" + JSON.stringify(input).replaceAll("'", "''") + "'::jsonb";
+// Only this loopback fixture's gateway login can set the test claims. It then
+// switches to the same low-privilege role the application uses via PostgREST.
+const claims = user => `set local "request.jwt.claims"='${JSON.stringify({sub:user,role:'authenticated'})}'; set local role authenticated;`;
+const browserTransaction = (user,body,finish='rollback') => `begin; ${claims(user)} ${body}; ${finish};`;
+const browser = (user,body,finish) => psql(browserTransaction(user,body,finish),[],'authenticator');
+const browserValue = (user,body,finish) => JSON.parse(browser(user,body,finish));
 
-function concurrent(name, sql, hold = false) {
-  const child = spawn(executable('psql'), psqlArgs, { env: { ...env, PGAPPNAME: name }, windowsHide: true });
+function concurrent(name, sql, { hold = false, user } = {}) {
+  const child = spawn(executable('psql'), psqlArgs(user), { env: { ...env, PGAPPNAME: name }, windowsHide: true });
   let stdout = '', stderr = '';
   const start = performance.now();
   const done = new Promise((resolve, reject) => {
@@ -98,13 +118,70 @@ function concurrent(name, sql, hold = false) {
 async function checkBlocking(waiter, holder) {
   for (let attempt = 0; attempt < 30; attempt++) {
     if (psql(`select exists(select 1 from pg_stat_activity w join pg_stat_activity h
-      on h.pid=any(pg_blocking_pids(w.pid)) where w.application_name='${waiter}' and h.application_name='${holder}')`) === 't') return;
+      on h.pid=any(pg_blocking_pids(w.pid)) where w.application_name='${waiter}' and h.application_name='${holder}')`,[],'phase_three_bootstrap') === 't') return;
     await delay(40);
   }
   assert.fail(`${waiter} never blocked on ${holder}`);
 }
 
-async function checkConcurrency(owner) {
+function checkCaptureBoundaries(owner,foreign,reading,next) {
+  const evidence = quote({kind:'appetite',topic_key:'field-reportage',stance:'seek',basis:'explicit',confidence:'High',
+    evidence_strength:'Strong',summary:'I want to read more field reportage this fortnight.',source_kind:'conversation',
+    source_ref:'message:hosted-auth-fixture',established_at:new Date(Date.now()-1000).toISOString()});
+  const contextKey = "'context:hosted-auth'";
+  const contextCall = `select public.record_librarian_context(${contextKey},${evidence})`;
+  const connectorContext = (user = owner, key = contextKey) => `select private.record_up_next_context('${user}',${key},${evidence})`;
+  const evidenceId = browser(owner,contextCall,'commit');
+  assert.equal(psql(connectorContext()),evidenceId);
+  assert.equal(browser(owner,`select expires_at-established_at=interval '336 hours'
+    from public.v_current_librarian_context where id='${evidenceId}'`),'t');
+
+  const assertDenied = (sql, pattern, user) => {
+    const result = attemptSql('\\set VERBOSITY verbose\n'+sql,user);
+    assert.notEqual(result.status,0);
+    assert.match(result.stderr,pattern);
+  };
+  const intent = quote({desired_book_ids:[next],confidence:'High',source:'user'});
+  const connectorIntent = (user = owner) => `select private.record_up_next_intent('${user}','${reading}','hosted-intent',${intent})`;
+  const browserIntent = `select public.save_next_read_intent('${reading}',${intent},'hosted-intent')`;
+  const established = value(connectorIntent());
+  assert.equal(established.state,'active');
+  assert.equal(established.duplicate,false);
+  assert.deepEqual(browserValue(owner,browserIntent),{intent_id:established.intent_id,state:'active',duplicate:true});
+  assert.deepEqual(value(`begin; set local "request.jwt.claims"='{"role":"service_role"}';
+    set local role service_role; ${browserIntent}; rollback;`,'authenticator'),
+  {intent_id:established.intent_id,state:'active',duplicate:true});
+  assert.equal(psql(`select status from public.next_read_transitions where session_id='${reading}'`),'captured');
+  browserValue(owner,`select public.save_next_read_intent('${reading}',${quote({deferred_book_ids:[next]})},'hosted-replacement')`,'commit');
+  assert.deepEqual(value(connectorIntent()),{intent_id:established.intent_id,state:'expired',duplicate:true});
+
+  for (const sql of [contextCall,browserIntent]) {
+    assertDenied(browserTransaction(foreign,sql),/42501: Not authorized/,'authenticator');
+    assertDenied(`set role anon; ${sql};`,/42501: permission denied/,'authenticator');
+  }
+  for (const sql of [connectorContext(),connectorIntent(),
+    `select private.append_librarian_context('${owner}',${contextKey},${evidence})`,
+    `select private.record_librarian_context_for_owner('${owner}',${contextKey},${evidence})`,
+    `select private.next_read_dispatch_for_owner('${owner}','save','${reading}',${intent},'hosted-intent')`
+  ]) {
+    assertDenied(browserTransaction(owner,sql),/42501: permission denied/,'authenticator');
+    assertDenied(`set role service_role; ${sql};`,/42501: permission denied/,'authenticator');
+  }
+  for (const sql of [connectorContext(foreign),connectorIntent(foreign)])
+    assertDenied(sql,/42501: Reading Room owner mismatch/);
+  for (const sql of [connectorContext(),connectorIntent()])
+    assertDenied(`set role postgres; ${sql};`,/42501: Trusted Librarian connector required/,'phase_three_deployer');
+
+  const identity = `select jsonb_build_array(current_user,session_user,auth.uid(),
+    current_setting('request.jwt.claim.sub'),current_setting('request.jwt.claims'))`;
+  assert.deepEqual(psql(`begin; ${identity}; ${connectorContext(owner,"'context:identity'")}; ${connectorIntent()}; ${identity}; rollback;`)
+    .split('\n').filter(line=>line.startsWith('[')).map(JSON.parse),
+    Array(2).fill(['postgres','postgres',null,'','']));
+  assert.deepEqual(browserValue(owner,identity),['authenticated','authenticator',owner,'',JSON.stringify({sub:owner,role:'authenticated'})]);
+  return {browser:true,connector:true,crossRouteReplays:true,denials:true,claimsUnchanged:true};
+}
+
+async function checkConcurrency(owner,foreign) {
   const fixtureId = n => `10000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
   const book = fixtureId(10), next = fixtureId(11), edition = fixtureId(20), reading = fixtureId(30);
   const bookmark = fixtureId(40), timed = fixtureId(50), recommendation = fixtureId(55);
@@ -139,8 +216,7 @@ async function checkConcurrency(owner) {
     })})`);
   assert.equal(proposal.status,'proposed');
   const accept = `select public.change_thematic_path('${proposal.path_id}',0,'accept','${proposal.proposal_id}')`;
-  assert.equal(value(consent(owner,accept)).path.state,'accepted');
-  psql(`begin; ${claims(owner)} ${accept}; commit;`);
+  assert.equal(browserValue(owner,accept,'commit').path.state,'accepted');
   psql(`select private.request_recommendation_review('${owner}','${recommendation}',true,false)`);
   const item = value(`select private.claim_recommendation_work('${owner}',1)`).items[0];
   const assessment = quote({
@@ -155,19 +231,19 @@ async function checkConcurrency(owner) {
       confidence:'High',evidence_refs:[refs[0]]}])})`;
   const planner = () => value('select private.librarian_up_next_snapshot()');
   const before = planner();
-  const publication = concurrent('assessment_holder',publish,true);
+  const publication = concurrent('assessment_holder',publish,{hold:true});
   const approval = concurrent('path_holder',`${claims(owner)}
-    select public.change_thematic_path('${proposal.path_id}',1,'edit',null,'{"title":"Field expeditions"}')`,true);
+    select public.change_thematic_path('${proposal.path_id}',1,'edit',null,'{"title":"Field expeditions"}')`,{hold:true,user:'authenticator'});
   let replay, stale, nfc, queueBusyMs;
   try {
     await Promise.all([publication.ready, approval.ready]);
     replay = concurrent('assessment_retry',publish);
-    stale = concurrent('path_retry',`${claims(owner)} select public.change_thematic_path('${proposal.path_id}',1,'archive')`);
+    stale = concurrent('path_retry',`${claims(owner)} select public.change_thematic_path('${proposal.path_id}',1,'archive')`,{user:'authenticator'});
     await Promise.all([checkBlocking('assessment_retry','assessment_holder'),checkBlocking('path_retry','path_holder')]);
     const timer = performance.now();
     assert.equal(value(queueProposal(before)).status,'busy');
     queueBusyMs = Math.round(performance.now()-timer);
-    nfc = await concurrent('normal_nfc',`${claims(owner)} select public.finish_nfc_reading_session('${timed}',93,false)`).done;
+    nfc = await concurrent('normal_nfc',`${claims(owner)} select public.finish_nfc_reading_session('${timed}',93,false)`,{user:'authenticator'}).done;
     assert.equal(value(`select current_page from public.reading_sessions where id='${reading}'`),93);
   } finally {
     publication.release();
@@ -177,20 +253,21 @@ async function checkConcurrency(owner) {
   assert.match((await publication.done).stdout,/"status": "published"/);
   assert.match((await replay.done).stdout,/"status": "duplicate"/);
   assert.match((await stale.done).stdout,/"status": "stale"/);
-  assert.equal(value(consent(owner,`select public.read_thematic_paths('${proposal.path_id}')`)).title,'Field expeditions');
+  assert.equal(browserValue(owner,`select public.read_thematic_paths('${proposal.path_id}')`).title,'Field expeditions');
   const refreshed = planner();
   assert.notEqual(before.revision,refreshed.revision);
   assert.equal(value(queueProposal(before)).status,'stale');
   assert.equal(value(queueProposal(refreshed)).status,'published');
   assert.equal(value(queueProposal(refreshed)).status,'duplicate');
   assert.equal(value(`select private.claim_recommendation_work('${owner}',8)`).items.length,0);
-  return {queueBusyMs,nfcMs:nfc.elapsedMs,assessmentRetryMs:(await replay.done).elapsedMs,pathRetryMs:(await stale.done).elapsedMs};
+  const captureAuthorization = checkCaptureBoundaries(owner,foreign,reading,next);
+  return {queueBusyMs,nfcMs:nfc.elapsedMs,assessmentRetryMs:(await replay.done).elapsedMs,pathRetryMs:(await stale.done).elapsedMs,captureAuthorization};
 }
 const measure = (owner, sql, {authenticated = false, mutates = false} = {}) => {
   const explain = `explain (analyze,format json,summary on,timing off) ${sql};`;
   const trials = Array.from({length:7}, () => {
-    const input = authenticated ? consent(owner,explain) : mutates ? `begin; ${explain} rollback;` : explain;
-    const plan = value(input)[0];
+    const plan = (authenticated ? browserValue(owner,explain)
+      : value(mutates ? `begin; ${explain} rollback;` : explain))[0];
     return plan['Execution Time'];
   }).sort((a,b)=>a-b);
   return {median_ms:trials[3], max_ms:trials[6]};
@@ -201,27 +278,62 @@ try {
   const toc = run('pg_restore', ['--list', resolve(archive)]);
   await writeFile(passwordFile, `${password}\n`, { mode: 0o600 });
   try {
-    run('initdb', ['-D', data, '-U', 'postgres', '--auth=scram-sha-256', '--pwfile', passwordFile, '--no-locale', '--encoding=UTF8']);
+    run('initdb', ['-D', data, '-U', 'phase_three_bootstrap', '--auth=scram-sha-256', '--pwfile', passwordFile, '--no-locale', '--encoding=UTF8']);
   } finally {
     await unlink(passwordFile);
   }
+  await appendFile(join(data,'postgresql.conf'),`\nshared_preload_libraries = '${fixtureLibrary}'\n`);
   run('pg_ctl', [...cluster, '-l', join(work, 'postgres.log'), '-o', `-h ${hostname} -p ${port}`, 'start']);
   started = true;
   psql(`
-    create role anon; create role authenticated; create role service_role bypassrls; create role authenticator noinherit;
+    create role postgres login nosuperuser bypassrls createdb createrole password '${password}';
+    alter database postgres owner to postgres;
+    create role anon; create role authenticated; create role service_role bypassrls;
+    create role authenticator login noinherit password '${password}';
+    create role phase_three_deployer login noinherit password '${password}';
+    grant authenticated,anon,service_role to authenticator;
+    grant postgres to phase_three_deployer;
+    grant set on parameter "request.jwt.claim.sub", "request.jwt.claims" to authenticator;
     create role supabase_admin; create role supabase_auth_admin; create role supabase_storage_admin;
     create role supabase_read_only_user; create role dashboard_user; create role supabase_replication_admin;
     create role supabase_etl_admin; create role supabase_functions_admin; create role pgbouncer;
-    create schema auth; create schema private; create schema storage; create schema extensions; create schema supabase_migrations;
+    create schema auth authorization postgres; create schema private authorization postgres;
+    create schema storage authorization postgres; create schema extensions authorization postgres;
+    create schema supabase_migrations authorization postgres;
     create extension pgcrypto schema extensions; create extension "uuid-ossp" schema extensions;
-  `);
-  const restore = ['--no-owner', '--exit-on-error', ...connection];
+  `,[],'phase_three_bootstrap');
+  const restore = ['--no-owner', '--exit-on-error', ...login()];
   const schemas = ['public','private','auth','storage','supabase_migrations'];
-  run('pg_restore', [...restore, ...schemas.map(name=>'--schema='+name), resolve(archive)]);
+  const tocLines = toc.split(/\r?\n/);
+  const restoreToc = join(work,'restore.list');
+  await writeFile(restoreToc,tocLines.filter(line=>!line.includes(' DEFAULT ACL ')).join('\n')+'\n');
+  run('pg_restore', [...restore, '--use-list', restoreToc, ...schemas.map(name=>'--schema='+name), resolve(archive)]);
+  // Managed default privileges belong to different roles. Provision them as
+  // part of the local restore, before executing any app migration.
+  const defaultAclFile = join(work,'default-acls.list');
+  const defaultAcls = tocLines.filter(line=>/ DEFAULT ACL (public|private|auth|storage|supabase_migrations) /.test(line));
+  await writeFile(defaultAclFile,defaultAcls.join('\n')+'\n');
+  run('pg_restore',['--no-owner','--exit-on-error',...login('phase_three_bootstrap'),'--use-list',defaultAclFile,resolve(archive)]);
   const schemaAclFile = join(work, 'schema-acls.list');
-  const namespaceAcls = toc.split(/\r?\n/).filter(line => / ACL - SCHEMA (public|private|auth|storage|extensions) /.test(line));
+  const namespaceAcls = tocLines.filter(line => / ACL - SCHEMA (public|private|auth|storage|extensions) /.test(line));
   await writeFile(schemaAclFile, namespaceAcls.join('\n') + '\n');
   run('pg_restore', [...restore, '--use-list', schemaAclFile, resolve(archive)]);
+  // The migration and runtime logins have the hosted application owner's role
+  // attributes and GUC limits. Only the local test cluster uses the bootstrap role.
+  const restrictedRole = `select jsonb_build_object(
+    'executor',current_user,'login',session_user,'superuser',r.rolsuper,'bypass_rls',r.rolbypassrls,
+    'may_set_subject',has_parameter_privilege(current_user,'request.jwt.claim.sub','SET'),
+    'may_set_claims',has_parameter_privilege(current_user,'request.jwt.claims','SET'))
+    from pg_roles r where rolname=current_user;`;
+  const restrictions = {executor:'postgres',superuser:false,bypass_rls:true,may_set_subject:false,may_set_claims:false};
+  assert.deepEqual(value(restrictedRole),{...restrictions,login:'postgres'});
+  assert.deepEqual(value('set role postgres; '+restrictedRole,'phase_three_deployer'),
+    {...restrictions,login:'phase_three_deployer'});
+  for (const parameter of ['request.jwt.claim.sub','request.jwt.claims']) {
+    const denial = attemptSql(`set "${parameter}"='';`);
+    assert.notEqual(denial.status,0);
+    assert.match(denial.stderr,/permission denied to set parameter/);
+  }
   const legacy = catalogue();
   const verify = () => psql('', ['-f', 'supabase/operations/verify-phase-three.sql']);
   verify();
@@ -235,10 +347,8 @@ try {
   const fixtureCollection = () => `select public.save_reading_path((select collection_key from public.collection_memberships order by collection_key,work_key limit 1),
     (select jsonb_build_array(jsonb_build_object('work_key',work_key,'selection','optional')) from public.collection_memberships order by collection_key,work_key limit 1));`;
   if (!schemaOnly) {
-    const sourcePath = psql(consent(owner,fixtureCollection().replace(');',')::text;')));
-    assert.match(sourcePath,/^[0-9a-f-]{36}$/);
     // Real backup has no saved rows. Seed just one legacy membership through the original API before applying.
-    psql(consent(owner,fixtureCollection()).replace('rollback;','commit;'));
+    assert.match(browser(owner,fixtureCollection(),'commit'),/^[0-9a-f-]{36}$/);
   }
   const original = protectedData();
   await writeFile(join(work,'before.sql'),schema());
@@ -250,23 +360,34 @@ try {
     deterministic_refresh: measure(owner,"select public.refresh_up_next('library_snapshot',true)",{authenticated:true})
   };
   const apply = await readFile(resolve(applyFile),'utf8');
+  const previousApply = await readFile(resolve(previousApplyFile),'utf8');
   assert.match(apply, /commit;\s*$/);
-  psql(apply.replace(/commit;\s*$/, 'rollback;'), ['-f','-']);
+  assert.doesNotMatch(apply, /request\.jwt\.claim(?:s|\.sub)/i);
+  const retired = attemptSql('\\set VERBOSITY verbose\nset role postgres;\n'+previousApply,'phase_three_deployer');
+  assert.notEqual(retired.status,0);
+  assert.match(retired.stderr,/42501: permission denied to set parameter "request\.jwt\.claim\.sub"/);
+  assert.equal(psql("select to_regclass('public.librarian_context_evidence') is null"),'t');
+  assert.deepEqual(protectedData(),original);
+  const runMigration = script => migrate('set role postgres;\n'+script);
+  runMigration(apply.replace(/commit;\s*$/, 'rollback;'));
   assert.equal(psql("select to_regclass('public.recommendation_assessments') is null"), 't');
   assert.equal(psql("select count(*) from supabase_migrations.schema_migrations where version >= '20261129133020'"), '0');
   const start = performance.now();
-  psql(apply,['-f','-']);
+  runMigration(apply);
   const applyMs = Math.round(performance.now()-start);
   verify();
   assert.deepEqual(protectedData(),original);
   assert.equal(psql("select count(*) from supabase_migrations.schema_migrations where version >= '20261129133020'"), '5');
-  assert.match(spawnSync(executable('psql'),[...psqlArgs,'-f',resolve(applyFile)],{env,encoding:'utf8',windowsHide:true}).stderr,/requires the reviewed/);
+  assert.match(attemptSql('set role postgres;\n'+apply,'phase_three_deployer').stderr,/requires the reviewed/);
   const after = catalogue();
   assert.deepEqual(Object.keys(legacy).filter(k=>JSON.stringify(legacy[k])!==JSON.stringify(after[k])).sort(),[
-    'function private.next_read_candidates(u uuid)','function private.refresh_next_read(u uuid, why text, force_refresh boolean)',
+    'function private.next_read_candidates(u uuid)','function private.next_read_dispatch(action text, session uuid, payload jsonb, request_key text)',
+    'function private.refresh_next_read(u uuid, why text, force_refresh boolean)',
     'function public.edit_up_next(p_action text, p_args jsonb)','policy public.reading_path_entries.owner_reading_path_entries',
     'policy public.reading_paths.owner_reading_paths','view public.v_ai_recommendations'
   ]);
+  const dispatcher = 'function private.next_read_dispatch(action text, session uuid, payload jsonb, request_key text)';
+  assert.deepEqual(after[dispatcher][1],legacy[dispatcher][1]);
   await writeFile(join(work,'after.sql'),schema());
   const ready = value(`select private.recommendation_work_status('${owner}');`);
   assert.equal(ready.pending,0);
@@ -282,26 +403,26 @@ try {
       ('publish_librarian_up_next','claim_recommendation_work','publish_recommendation_assessment','publish_thematic_path'))
   );`);
   assert.ok(Object.values(guards).every(Boolean),JSON.stringify(guards));
-  assert.equal(psql(consent(foreign,'select count(*) from public.recommendation_assessments')), '0');
-  const negative = sql => spawnSync(executable('psql'),psqlArgs,{env,input:sql,encoding:'utf8',windowsHide:true});
-  assert.match(negative(`select private.recommendation_work_status('${foreign}');`).stderr,/owner mismatch/i);
-  assert.match(negative(consent(owner,`select private.recommendation_work_status('${owner}')`)).stderr,/permission denied/i);
+  assert.equal(browser(foreign,'select count(*) from public.recommendation_assessments'), '0');
+  assert.match(attemptSql(`select private.recommendation_work_status('${foreign}');`).stderr,/owner mismatch/i);
+  assert.match(attemptSql(browserTransaction(owner,`select private.recommendation_work_status('${owner}')`),'authenticator')
+    .stderr,/permission denied/i);
   if (!schemaOnly) {
-    const tot = psql(consent(owner,"select count(*) from public.reading_path_entries where selection='optional'"));
+    const tot = browser(owner,"select count(*) from public.reading_path_entries where selection='optional'");
     assert.equal(tot,'1');
-    assert.equal(psql(consent(foreign,'select count(*) from public.reading_path_entries')),'0');
-    assert.match(psql(consent(owner,fixtureCollection())),/^[0-9a-f-]{36}$/);
-    assert.notEqual(psql(consent(owner,"select count(*) from public.v_library where reading_total_pages is not null")),'0');
-    psql(consent(owner,"select public.refresh_up_next('library_snapshot',true); select count(*) from public.v_up_next"));
+    assert.equal(browser(foreign,'select count(*) from public.reading_path_entries'),'0');
+    assert.match(browser(owner,fixtureCollection()),/^[0-9a-f-]{36}$/);
+    assert.notEqual(browser(owner,"select count(*) from public.v_library where reading_total_pages is not null"),'0');
+    browser(owner,"select public.refresh_up_next('library_snapshot',true); select count(*) from public.v_up_next");
     const order = value("select jsonb_agg(id order by position) from public.up_next_queue");
     const moved = [order[1],order[0],...order.slice(2)];
-    psql(consent(owner,`select public.edit_up_next('reorder','${JSON.stringify({
+    browser(owner,`select public.edit_up_next('reorder','${JSON.stringify({
       expected_queue_ids:order,queue_ids:moved,moved_queue_id:order[0]
-    })}'::jsonb)`));
+    })}'::jsonb)`);
     const current = value(`select to_jsonb(s) from (select book_id,current_page,total_pages
       from public.reading_sessions where status='Reading' order by started_at desc limit 1) s`);
     assert.ok(current.current_page > 0 && current.total_pages >= current.current_page);
-    psql(consent(owner,`select public.save_reading_progress('${current.book_id}',${current.current_page},${current.total_pages})`));
+    browser(owner,`select public.save_reading_progress('${current.book_id}',${current.current_page},${current.total_pages})`);
   }
   const counters = Object.fromEntries(Object.entries(original).map(([name,{count}])=>[name,count]));
   const afterPerf = schemaOnly ? null : {
@@ -339,8 +460,8 @@ try {
     assert.equal(receipt.status,'published');
     assert.deepEqual(value(publication),{status:'duplicate',assessment_id:receipt.assessment_id});
   }
-  const concurrency = schemaOnly ? await checkConcurrency(owner) : null;
-  console.log(JSON.stringify({schemaOnly,applyMs,counters,ready,guards,before,afterPerf,concurrency},null,2));
+  const concurrency = schemaOnly ? await checkConcurrency(owner,foreign) : null;
+  console.log(JSON.stringify({schemaOnly,applyMs,restrictions,previousPackageDenied:true,counters,ready,guards,before,afterPerf,concurrency},null,2));
 } finally {
   if (started) run('pg_ctl',[...cluster,'-m','fast','stop']);
 }

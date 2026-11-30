@@ -25,6 +25,8 @@ const views = {
 const functions = {
   'private.refresh_next_read(uuid,text,boolean)': '4ede9340f525d0f6e89338c6abcf8a1c',
   'private.next_read_candidates(uuid)': '7d1448e8e38f7e56b61397ae54c7d518',
+  'private.next_read_dispatch(text,uuid,jsonb,text)': 'c0dbcc0ba37ff12da0215fdef912d855',
+  'private.planner_owner()': '9c8bbc871fd4744bddde8c1b2ecced72',
   'public.edit_up_next(text,jsonb)': 'a1315adc1f0921c76fed5761ad47dd15',
   'public.save_reading_path(text,jsonb)': '8fedff14430e0f1ef86c151c98bb54fd',
 };

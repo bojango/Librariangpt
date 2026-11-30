@@ -18,6 +18,8 @@ join pg_namespace n on n.oid = p.pronamespace
 where n.nspname in ('public', 'private')
   and (p.proname in ('refresh_next_read', 'next_read_candidates', 'edit_up_next',
          'save_reading_path', 'save_reading_progress', 'delete_library_book',
+         'planner_owner', 'next_read_dispatch', 'next_read_dispatch_for_owner', 'save_next_read_intent',
+         'append_librarian_context', 'record_librarian_context_for_owner',
          'librarian_up_next_snapshot', 'record_librarian_context', 'record_up_next_intent',
          'record_up_next_context', 'publish_librarian_up_next', 'publish_thematic_path',
          'thematic_path_snapshot', 'read_thematic_paths', 'change_thematic_path')

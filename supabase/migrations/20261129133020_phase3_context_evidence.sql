@@ -48,21 +48,17 @@ revoke all on public.librarian_context_evidence, public.v_current_librarian_cont
   from public, anon, authenticated, service_role;
 grant select on public.librarian_context_evidence, public.v_current_librarian_context to authenticated;
 
--- The exposed wrapper is invoker. The private writer can append to the ledger
--- and validate canonical sources, with no caller-controlled owner or direct DML.
-create function private.record_librarian_context(p_request_key text, p_evidence jsonb)
-returns uuid language plpgsql security definer set search_path = '' as $$
+-- The shared writer accepts the owner resolved by its entry point. Only its
+-- database owner can execute it directly.
+create function private.append_librarian_context(owner_id uuid, p_request_key text, p_evidence jsonb)
+returns uuid language plpgsql set search_path = '' as $$
 declare
-  owner_id uuid := (select auth.uid());
   evidence public.librarian_context_evidence;
   existing public.librarian_context_evidence;
   previous public.librarian_context_evidence;
   actual_source_revision timestamptz;
   timestamp_pattern constant text := '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$';
 begin
-  if not private.is_owner() then
-    raise exception 'Not authorized' using errcode = '42501';
-  end if;
   if p_request_key is null or p_request_key !~ '^[a-z0-9][a-z0-9:_-]{7,159}$'
      or jsonb_typeof(p_evidence) is distinct from 'object'
      or octet_length(p_evidence::text) > 8192 then
@@ -144,12 +140,25 @@ begin
 end;
 $$;
 
+-- Browser callers have no owner parameter. This private definer is scoped to
+-- the authenticated owner, and the exposed wrapper remains an invoker.
+create function private.record_librarian_context(p_request_key text, p_evidence jsonb)
+returns uuid language plpgsql security definer set search_path = '' as $$
+begin
+  if not private.is_owner() then
+    raise exception 'Not authorized' using errcode = '42501';
+  end if;
+  return private.append_librarian_context((select auth.uid()), p_request_key, p_evidence);
+end;
+$$;
+
 create function public.record_librarian_context(p_request_key text, p_evidence jsonb)
 returns uuid language sql security invoker set search_path = '' as $$
   select private.record_librarian_context(p_request_key, p_evidence);
 $$;
 
-revoke all on function private.record_librarian_context(text,jsonb), public.record_librarian_context(text,jsonb)
+revoke all on function private.append_librarian_context(uuid,text,jsonb),
+  private.record_librarian_context(text,jsonb), public.record_librarian_context(text,jsonb)
   from public, anon, authenticated, service_role;
 grant execute on function private.record_librarian_context(text,jsonb), public.record_librarian_context(text,jsonb)
   to authenticated;
