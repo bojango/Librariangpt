@@ -480,3 +480,37 @@ test('Phase 3E hides private writers and rejects unrelated owners', async t => {
   await db.query("select set_config('request.jwt.claim.sub',$1,false)",[other]);
   await assert.rejects(pathRead(db),{code:'42501'});
 });
+
+test('Phase 3E scopes historical activation and new aspect enthusiasm without durable taste', async t => {
+  const db = await setup(t,{phase3e:true});
+  await db.exec('alter table public.reading_feedback disable trigger librarian_discovery_feedback');
+  const historical = (await db.query(`insert into public.reading_feedback
+    (user_id,book_id,session_id,sentiment,aspect,user_feedback,evidence_strength,confidence,generalisable)
+    values($1,$2,$3,'Positive','Survey engineering','I loved the engineering behind this expedition.',
+      'Strong','High',false) returning id feedback_id,updated_at::text revision`,[owner,bookId(1),sessionId])).rows[0];
+  await db.exec('alter table public.reading_feedback enable trigger librarian_discovery_feedback');
+  const seed = (items, user=owner) => value(db,'private.seed_librarian_discovery($1,$2)',[user,items]);
+  const claim = () => value(db,'private.claim_librarian_discovery($1,3,false)',[owner]);
+  assert.deepEqual((await claim()).items,[]);
+  await assert.rejects(seed([historical],other),{code:'42501'});
+  await assert.rejects(seed([historical,historical]),{code:'22023'});
+  assert.deepEqual(await seed([{...historical,revision:'2026-01-01T00:00:00Z'}]),{status:'stale_or_ineligible',queued:0});
+  assert.deepEqual(await seed([historical]),{status:'ready',queued:1});
+  assert.deepEqual(await seed([historical]),{status:'ready',queued:0});
+  const [seeded] = (await claim()).items;
+  assert.equal(seeded.inputs.signals['feedback:'+historical.feedback_id].content.generalisable,false);
+  const result = await value(db,'private.publish_librarian_discovery($1,$2,$3,$4,$5,$6)',
+    [owner,seeded.scope,seeded.version,seeded.lease_token,seeded.fingerprint,
+      {decision:'no_research_needed',reason:'This reaction was specific to the book.',candidates:[]}]);
+  assert.equal(result.status,'completed');
+  assert.deepEqual(await seed([historical]),{status:'ready',queued:0});
+  const monkey = await value(db,"(select id from public.reading_sessions where book_id=$1)",[bookId(2)]);
+  const fresh = await value(db,'private.save_recommendation_feedback($1,$2,$3,$4,$5)',
+    [owner,'release:live-aspect-fixture',bookId(2),monkey,{reader_words:'The laser mapping was the part I loved.',
+      stage:'Post-read',aspect:'Lidar fieldwork',sentiment:'Positive',strength:'Strong',confidence:'High',generalisable:false}]);
+  const [triggered] = (await claim()).items;
+  assert.equal(triggered.inputs.signals['feedback:'+fresh.feedback_id].content.aspect,'Lidar fieldwork');
+  assert.equal(triggered.inputs.signals['feedback:'+fresh.feedback_id].content.generalisable,false);
+  assert.equal(await value(db,'(select count(*)::int from public.taste_profile)'),0);
+  assert.equal(await value(db,'(select count(*)::int from public.librarian_context_evidence)'),0);
+});

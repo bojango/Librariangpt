@@ -51,17 +51,22 @@ const protectedTables = [
   'up_next_refreshes','up_next_planner_state','up_next_exclusions','next_read_intents','next_read_transitions',
   'nfc_bookmarks','library_events','reading_paths','reading_path_entries'
 ];
+const phase3eHistory = [
+  'librarian_context_evidence','recommendation_assessments','recommendation_readings','recommendation_outcomes',
+  'reading_card_notes','public_ratings','private.recommendation_connector_receipts',
+  'private.recommendation_work','private.thematic_path_revisions'
+];
 const addedColumns = {
   reading_paths:['kind','topic_key','title','description','origin_reason','state','revision'],
   reading_path_entries:['id','book_id'],
   up_next_refreshes:['librarian_request_key','librarian_proposal'],
   up_next_planner_state:['librarian_refresh_id']
 };
-const protectedData = () => Object.fromEntries(protectedTables.map(name => {
-  const columns = addedColumns[name];
+const protectedData = () => Object.fromEntries((phase3e ? [...protectedTables,...phase3eHistory] : protectedTables).map(name => {
+  const columns = phase3e ? ({reading_paths:['current_focus'],reading_path_entries:['reader_pinned']})[name] : addedColumns[name];
   const ignore = columns ? `- array[${columns.map(column=>`'${column}'`).join(',')}]` : '';
   return [name,value(`select jsonb_build_object('count',count(*),'hash',md5(coalesce(string_agg(row::text,',' order by row::text),'')))
-    from (select to_jsonb(t) ${ignore} as row from public.${name} t) rows;`)];
+    from (select to_jsonb(t) ${ignore} as row from ${name.includes('.') ? name : 'public.'+name} t) rows;`)];
 }));
 const catalogue = () => value(`
   set search_path=pg_catalog;
@@ -274,6 +279,160 @@ const measure = (owner, sql, {authenticated = false, mutates = false} = {}) => {
   return {median_ms:trials[3], max_ms:trials[6]};
 };
 
+const concurrentValue = async transaction => JSON.parse((await transaction.done).stdout.trim().split(/\r?\n/)[0]);
+
+async function checkPhase3eActivation(owner,target,priorPlanner) {
+  const selected = value(`select coalesce(jsonb_agg(jsonb_build_object('feedback_id',id,'revision',updated_at)),'[]')
+    from (select f.id,f.updated_at from public.reading_feedback f join public.books b on b.id=f.book_id
+      where f.user_id='${owner}' and b.title='The Lost City of the Monkey God'
+        and private.discovery_feedback_qualifies(f)
+      order by f.generalisable is true,f.updated_at desc,f.id limit 3) originals`);
+  assert.ok(selected.length>0,'The selected book must have eligible original feedback');
+  const seed = items => value(`select private.seed_librarian_discovery('${owner}',${quote(items)})`);
+  assert.deepEqual(seed([{...selected[0],revision:'2020-01-01T00:00:00Z'}]),{status:'stale_or_ineligible',queued:0});
+  assert.deepEqual(seed(selected),{status:'ready',queued:1});
+  assert.deepEqual(seed(selected),{status:'ready',queued:0});
+  const claim = value(`select private.claim_librarian_discovery('${owner}',2,false)`).items;
+  assert.equal(claim.length,1);
+  const [job] = claim;
+  assert.ok(selected.every(item=>job.inputs.signals['feedback:'+item.feedback_id]));
+  assert.equal(value(`select private.claim_librarian_discovery('${owner}',2,false)`).items.length,0);
+  const sources = [{url:'https://example.test/phase3e-rehearsal',fact:'Controlled field-science research fixture.'}];
+  const output = {decision:'researched',reason:'Locally replay a related field-science thriller.',research_sources:sources,
+    candidates:[{title:'Tyrannosaur Canyon',authors:['Douglas Preston'],fiction_nonfiction:'Fiction',sources,
+      evidence_refs:['feedback:'+selected[0].feedback_id],narrative:'A fossil discovery drives a thriller.',
+      compatibility:'Builds around scientific field discovery.',appetite:'A possible expedition follow-up.',
+      journey_fit:'A palaeontological variation on field exploration.',potential_frustrations:'Thriller stakes take over.',
+      reading_order:'This fixture establishes no essential prerequisite.',evidence_quality:'Controlled, no live research.'}]};
+  const publication = `select private.publish_librarian_discovery('${owner}','${job.scope}',${job.version},
+    '${job.lease_token}','${job.fingerprint}',${quote(output)})`;
+  const publisher = concurrent('discovery_holder',publication,{hold:true});
+  let replay;
+  try {
+    await publisher.ready;
+    replay = concurrent('discovery_retry',publication);
+    await checkBlocking('discovery_retry','discovery_holder');
+  } finally {
+    publisher.release();
+    await Promise.allSettled([publisher.done,replay?.done]);
+  }
+  const published = await concurrentValue(publisher);
+  const duplicate = await concurrentValue(replay);
+  assert.equal(published.status,'completed');
+  assert.equal(published.candidates[0].book_id,target);
+  assert.deepEqual(duplicate,{...published,status:'duplicate'});
+  assert.deepEqual(seed(selected),{status:'ready',queued:0});
+  const planner = value('select private.librarian_up_next_snapshot()');
+  const matched = planner.candidates.find(book=>book.book_id===target);
+  assert.equal(matched.ownership_status,'Owned');
+  assert.equal(priorPlanner.candidates.some(book=>book.book_id===target),false);
+  assert.ok(planner.candidates.length<=48);
+  return {originalFeedbackRefs:selected.length,scopes:claim.length,replayedResult:duplicate.status,
+    tyrannosaurBefore:false,tyrannosaurAfter:true,owned:matched.ownership_status,plannerCandidates:planner.candidates.length};
+}
+
+async function checkPhase3eContention(owner) {
+  const fixtureId = n => `30000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
+  const [current,first,second,third,addition,reading,timed,bookmark] = Array.from({length:8},(_,i)=>fixtureId(i+1));
+  const topic = 'fixture-expedition-science';
+  psql(`
+    insert into public.books(id,title,fiction_nonfiction)
+      select id,'Release concurrency fixture '||ord,'Fiction' from unnest(array[${[current,first,second,third,addition].map(id=>`'${id}'::uuid`).join(',')}]) with ordinality x(id,ord);
+    insert into public.library_entries(user_id,book_id,overall_status,ownership_status,current_page,total_pages)
+      values ('${owner}','${current}','Currently Reading','Owned',87,400),
+        ('${owner}','${first}','Owned - Unread','Owned',0,400),('${owner}','${second}','Owned - Unread','Owned',0,400);
+    insert into public.reading_sessions(id,user_id,book_id,status,started_at,current_page,total_pages)
+      values ('${reading}','${owner}','${current}','Reading',now()-interval '1 day',87,400);
+    insert into public.nfc_bookmarks(id,user_id,name,token_hash,token_hint)
+      values ('${bookmark}','${owner}','Phase 3E release fixture bookmark',repeat('a',64),'fixture');
+    insert into public.reading_time_sessions(id,user_id,bookmark_id,book_id,reading_session_id,started_at,ended_at,start_page)
+      values ('${timed}','${owner}','${bookmark}','${current}','${reading}',now()-interval '15 minutes',now()-interval '5 minutes',87);`);
+  const refs = ['first','second'].map(source=>'context:'+psql(`select private.record_up_next_context('${owner}','release:phase3e:${source}',${quote({
+    kind:'thematic_interest',topic_key:topic,stance:'seek',basis:'explicit',confidence:'High',evidence_strength:'Strong',
+    summary:'I keep looking for the science behind field expeditions.',source_kind:'conversation',source_ref:'release:'+source,
+    established_at:new Date(Date.now()-1000).toISOString()})})`));
+  const snapshot = value(`select private.thematic_path_snapshot('${topic}')`);
+  const entry = book_id=>({book_id,reasoning:'A controlled field-science fixture.',evidence_refs:refs});
+  const proposal = value(`select private.publish_thematic_path('${owner}','release:phase3e:new','${topic}',null,0,
+    '${snapshot.evidence_revision}',${quote({title:'Release science journey',description:'Field investigation.',
+      reason:'Two independent conversations.',evidence_refs:refs,entries:[current,first,second,third].map(entry)})})`);
+  assert.equal(proposal.status,'proposed');
+  const pathId = proposal.path_id;
+  const reader = (revision,action,payload={},proposalId=null) =>
+    `select public.change_thematic_path('${pathId}',${revision},'${action}',${proposalId?`'${proposalId}'`:'null'},${quote(payload)})`;
+  const accepted = browserValue(owner,reader(0,'accept',{},proposal.proposal_id),'commit').path;
+  const [,a,b,c] = accepted.entries.map(e=>e.id);
+  const plan = () => value(`select private.librarian_journey_plan('${pathId}')`);
+  const reorder = (p,key,ids) => `select private.reorder_librarian_journey('${owner}','${pathId}','${key}',
+    ${p.path.revision},'${p.revision}',array[${ids.map(id=>`'${id}'::uuid`).join(',')}],
+    'The revised order alternates the current interest and fieldwork.',array['${refs[0]}'])`;
+  const saved = value(`select private.save_recommendation_feedback('${owner}','release:phase3e:field-reaction',
+    '${current}','${reading}',${quote({reader_words:'I loved the measurements at the site.',aspect:'Site mapping',
+      sentiment:'Positive',stage:'Middle',strength:'Strong',confidence:'High',generalisable:false})})`);
+  const job = value(`select private.claim_librarian_discovery('${owner}',3,false)`).items.find(item=>item.scope==='book:'+current);
+  assert.ok(job);
+  const old = plan();
+  const source = quote([{url:'https://example.test/phase3e-order',fact:'Controlled essential narrative relationship.'}]);
+  const researchSources = [{url:'https://example.test/phase3e-field-notes',fact:'A controlled publication record.'}];
+  const research = `select private.publish_librarian_discovery('${owner}','${job.scope}',${job.version},'${job.lease_token}',
+    '${job.fingerprint}',${quote({decision:'researched',reason:'Release contention fixture.',research_sources:researchSources,
+      candidates:[{title:'Field Notes Release Fixture',authors:['Fixture Author'],fiction_nonfiction:'Nonfiction',sources:researchSources,
+        evidence_refs:['feedback:'+saved.feedback_id],narrative:'Field measurements.',compatibility:'An adjacent fit.',
+        appetite:'Timely if field methods still appeal.',journey_fit:'Adds variation.',potential_frustrations:'Slow survey detail.',
+        reading_order:'Independent work.',evidence_quality:'Controlled fixture.'}]})})`;
+  const dependency = concurrent('dependency_holder',`select private.publish_reading_order_dependency('${owner}','${first}','${second}',0,
+    'essential','The earlier book supplies necessary character context.',${source})`,{hold:true});
+  let choice,nfc;
+  try {
+    await dependency.ready;
+    const prev = plan();
+    assert.equal(value(reorder(prev,'release:phase3e:busy',[b,a,c])).status,'busy');
+    assert.equal(value(research).status,'busy');
+    choice = concurrent('dependency_manual',`${claims(owner)} ${reader(accepted.revision,'edit',{entry_id:b,direction:-1})}`,{user:'authenticator'});
+    await checkBlocking('dependency_manual','dependency_holder');
+    nfc = await concurrent('phase3e_nfc',`${claims(owner)}
+      select public.finish_nfc_reading_session('${timed}',93,false)`,{user:'authenticator'}).done;
+    assert.equal(value(`select current_page from public.reading_sessions where id='${reading}'`),93);
+  } finally {
+    dependency.release();
+    await Promise.allSettled([dependency.done,choice?.done]);
+  }
+  const edge = await concurrentValue(dependency);
+  const warned = await concurrentValue(choice);
+  assert.equal(edge.status,'published');
+  assert.equal(warned.status,'confirm_reading_order');
+  assert.equal(warned.warnings[0].id,edge.dependency_id);
+  assert.equal(value(research).status,'completed');
+  assert.equal(value(reorder(old,'release:phase3e:stale',[b,a,c])).status,'stale');
+  const updated = plan();
+  assert.equal(value(reorder(updated,'release:phase3e:blocked',[b,a,c])).status,'dependency_blocked');
+  const manual = concurrent('manual_holder',`${claims(owner)} ${reader(accepted.revision,'edit',{
+    entry_id:b,direction:-1,acknowledge:[edge.dependency_id]})}`,{hold:true,user:'authenticator'});
+  try {
+    await manual.ready;
+    assert.equal(value(reorder(updated,'release:phase3e:manual-busy',[c,a,b])).status,'busy');
+  } finally {
+    manual.release();
+    await Promise.allSettled([manual.done]);
+  }
+  const applied = (await concurrentValue(manual)).path;
+  assert.deepEqual(applied.entries.filter(e=>e.reader_pinned).map(e=>e.id),[b]);
+  assert.equal(value(reorder(updated,'release:phase3e:old-manual',[c,a,b])).status,'stale');
+  const next = plan();
+  assert.equal(value(reorder(next,'release:phase3e:order',[c,a])).status,'applied');
+  const p = plan().path;
+  const revise = value(`select private.thematic_path_snapshot('${topic}','${pathId}')`);
+  const insert = value(`select private.publish_thematic_path('${owner}','release:phase3e:insert','${topic}','${pathId}',${p.revision},
+    '${revise.evidence_revision}',${quote({reason:'Add field notes before the next unpinned book.',entries:[entry(addition)],insert_before:a,evidence_refs:refs})})`);
+  assert.equal(insert.status,'proposed');
+  assert.equal(plan().path.entries.length,4);
+  const approved = browserValue(owner,reader(p.revision,'accept',{},insert.proposal_id),'commit').path;
+  assert.deepEqual(approved.entries.map(e=>e.book.book_id),[current,second,third,addition,first]);
+  assert.deepEqual(approved.entries.filter(e=>e.reader_pinned).map(e=>e.id),[b]);
+  return {sameOwnerBusy:true,discoveryWaitsForDependency:true,dependencyStale:true,informedOverride:true,neighborUnpinned:true,
+    reordered:true,approvedInsertion:true,nfcFinishedDuringDependencyMs:nfc.elapsedMs};
+}
+
 let started = false;
 try {
   const toc = run('pg_restore', ['--list', resolve(archive)]);
@@ -336,41 +495,78 @@ try {
     assert.match(denial.stderr,/permission denied to set parameter/);
   }
   if (phase3e) {
-    assert.equal(schemaOnly,true,'Phase 3E rehearsal expects a fresh schema-only export');
-    const owner = '10000000-0000-4000-8000-000000000001';
+    assert.equal(schemaOnly,false,'Phase 3E release rehearsal requires the populated production backup');
+    const owner = getOwner();
+    assert.match(owner, /^[0-9a-f-]{36}$/);
     const stranger = '10000000-0000-4000-8000-000000000002';
-    psql(`insert into auth.users(id) values ('${owner}'),('${stranger}');
-      insert into private.app_state(owner_user_id) values ('${owner}');`);
+    psql(`insert into auth.users(id) values ('${stranger}');`);
     const originals = protectedData();
+    const operations = () => psql('',['-f','supabase/operations/verify-phase-3e.sql']).split('\n');
+    const [beforeRelease,...beforeProtected] = operations();
+    assert.equal(JSON.parse(beforeRelease).phase3e_count,0);
+    for (const name of ['reading_paths','private.thematic_path_revisions','recommendation_assessments','reading_feedback','up_next_refreshes'])
+      assert.ok(originals[name].count > 0,`The populated backup must contain ${name}`);
+    const before = catalogue();
+    const projectPath = paths => paths.map(({id,state,revision,pending_id,progress}) => ({id,state,revision,pending_id,progress}));
+    const priorPaths = projectPath(browserValue(owner,'select public.read_thematic_paths()'));
+    const planner = () => value('select private.librarian_up_next_snapshot()');
+    const target = value("select jsonb_build_object('id',id) from public.books where title='Tyrannosaur Canyon'").id;
+    const priorPlanner = planner();
+    const migrationCount = Number(psql('select count(*) from supabase_migrations.schema_migrations'));
     const migration = await readFile(resolve(applyFile),'utf8');
     assert.doesNotMatch(migration,/request\.jwt\.claim(?:s|\.sub)/i);
-    const runMigration = ending => migrate('set role postgres; begin;\n'+migration+'\n'+ending+';');
+    assert.match(migration,/commit;\s*$/);
+    const runMigration = ending => migrate('set role postgres;\n'+migration.replace(/commit;\s*$/,`${ending};`));
     runMigration('rollback');
     assert.equal(psql("select to_regclass('private.librarian_discovery_work') is null"),'t');
+    assert.equal(psql("select count(*) from supabase_migrations.schema_migrations where version='20261130092923'"),'0');
+    assert.deepEqual(protectedData(),originals);
     const start = performance.now();
     runMigration('commit');
     const applyMs = Math.round(performance.now()-start);
     assert.deepEqual(protectedData(), originals);
+    const [afterRelease,...afterProtected] = operations();
+    const postconditions = JSON.parse(afterRelease);
+    assert.equal(postconditions.phase3e_count,1);
+    assert.equal(postconditions.private_tables,5);
+    assert.match(postconditions.reviewed_migration_sha256,/^[a-f0-9]{64}$/);
+    assert.deepEqual(afterProtected,beforeProtected);
+    assert.equal(Number(psql('select count(*) from supabase_migrations.schema_migrations')),migrationCount+1);
+    assert.match(attemptSql('set role postgres;\n'+migration,'phase_three_deployer').stderr,/reviewed generation 130 database baseline/);
+    const after = catalogue();
+    const changed = Object.keys(before).filter(key=>JSON.stringify(before[key])!==JSON.stringify(after[key])).sort();
+    assert.deepEqual(changed,[
+      'function private.change_thematic_path(p_path uuid, p_expected_revision integer, p_action text, p_proposal uuid, p_changes jsonb)',
+      'function private.next_read_candidates(u uuid)',
+      'function private.publish_librarian_up_next(p_owner uuid, p_request_key text, p_snapshot_revision text, p_snapshot_expires_at timestamp with time zone, p_choices jsonb)',
+      'function private.publish_thematic_path(p_owner uuid, p_request_key text, p_topic text, p_path uuid, p_expected_revision integer, p_evidence_revision text, p_proposal jsonb)',
+      'function private.read_thematic_paths(p_path uuid)',
+      'function private.thematic_path_card(u uuid, p public.reading_paths, p_detail boolean)',
+      'function private.thematic_reason_updates(path uuid, items jsonb, evidence jsonb)',
+      'function private.up_next_snapshot(u uuid, as_of timestamp with time zone, deadline timestamp with time zone)'
+    ]);
+    assert.deepEqual(projectPath(browserValue(owner,'select public.read_thematic_paths()')),priorPaths);
     const quiet = value('select private.librarian_discovery_status()');
     assert.equal(quiet.pending,0);
     assert.equal(quiet.owner_id,owner);
-    assert.equal(browser(owner,'select public.read_thematic_paths()'),'[]');
     assert.match(attemptSql(browserTransaction(stranger,'select public.read_thematic_paths()'),'authenticator').stderr,/not authorized/i);
     assert.match(attemptSql(browserTransaction(owner,'select private.librarian_discovery_status()'),'authenticator').stderr,/permission denied/i);
     assert.match(attemptSql("select private.claim_librarian_discovery('"+stranger+"',2,false)").stderr,/owner mismatch/i);
     const grants = value(`select jsonb_build_object(
       'private_endpoints',(select count(*) from pg_proc where pronamespace='private'::regnamespace and proname in
-        ('claim_librarian_discovery','publish_librarian_discovery','retry_librarian_discovery','lookup_librarian_discoveries',
+        ('seed_librarian_discovery','claim_librarian_discovery','publish_librarian_discovery','retry_librarian_discovery','lookup_librarian_discoveries',
          'reorder_librarian_journey','publish_reading_order_dependency')),
       'leaked_endpoints',(select count(*) from pg_proc p cross join (values('anon'),('authenticated'),('service_role')) role(name)
         where p.pronamespace='private'::regnamespace and p.proname in
-        ('claim_librarian_discovery','publish_librarian_discovery','retry_librarian_discovery','lookup_librarian_discoveries',
+        ('seed_librarian_discovery','claim_librarian_discovery','publish_librarian_discovery','retry_librarian_discovery','lookup_librarian_discoveries',
          'reorder_librarian_journey','publish_reading_order_dependency')
         and has_function_privilege(role.name,p.oid,'execute')),
       'missing_rls',(select count(*) from pg_class where relnamespace='private'::regnamespace
         and relname in ('librarian_discovery_work','librarian_discovery_receipts','librarian_discovery_identifiers',
                         'reading_order_dependencies','reading_order_overrides') and not relrowsecurity));`);
-    assert.deepEqual(grants,{private_endpoints:6,leaked_endpoints:0,missing_rls:0});
+    assert.deepEqual(grants,{private_endpoints:7,leaked_endpoints:0,missing_rls:0});
+    const activation = await checkPhase3eActivation(owner,target,priorPlanner);
+    const contention = await checkPhase3eContention(owner);
     const pathId = psql(`insert into public.reading_paths(user_id,kind,topic_key,title,description,origin_reason,state,current_focus)
       values('${owner}','thematic','expedition-science','Expedition science','An isolated reading journey.',
         'A controlled fixture for query measurement.','accepted',true) returning id`);
@@ -378,7 +574,7 @@ try {
         select 'Rehearsal book '||n,'Nonfiction' from generate_series(1,40) n;
       insert into public.reading_path_entries(path_id,user_id,book_id,position,selection,reasoning)
         select '${pathId}','${owner}',id,row_number() over(order by title),'recommended','Controlled fixture'
-          from public.books order by title;
+          from public.books where title like 'Rehearsal book %' order by title;
       insert into public.library_entries(user_id,book_id,overall_status,ownership_status,total_pages)
         select '${owner}',e.book_id,case when e.position<=12 then 'Read' when e.position=13 then 'Currently Reading'
           else 'Owned - Unread' end,'Owned',350 from public.reading_path_entries e where e.path_id='${pathId}';
@@ -386,8 +582,9 @@ try {
         select '${owner}',e.book_id,'Reading',now(),62,350 from public.reading_path_entries e
         where e.path_id='${pathId}' and e.position=13;`);
     const baseline = browserValue(owner,`select private.read_thematic_paths(null::uuid)`);
-    assert.equal(baseline[0].timeline.entries.length,25);
-    assert.equal(baseline[0].timeline.entries.find(entry=>entry.book.reading_state==='current').book.current_page,62);
+    const featured = baseline.find(path=>path.id===pathId);
+    assert.equal(featured.timeline.entries.length,25);
+    assert.equal(featured.timeline.entries.find(entry=>entry.book.reading_state==='current').book.current_page,62);
     const timing = {
       home_projection:measure(owner,'select public.read_thematic_paths()',{authenticated:true}),
       summary_without_timeline:measure(owner,`select private.thematic_path_card('${owner}',p,false)
@@ -397,7 +594,9 @@ try {
       timeline_response_bytes:Buffer.byteLength(JSON.stringify(baseline))
     };
     assert.equal(value(`select private.librarian_journey_plan('${pathId}')`).path.entries.length,40);
-    console.log(JSON.stringify({schemaOnly,applyMs,restrictions,grants,timing},null,2));
+    console.log(JSON.stringify({schemaOnly,applyMs,restrictions,grants,changedRoutines:changed.length,
+      protectedCounts:Object.fromEntries(Object.entries(originals).map(([key,row])=>[key,row.count])),
+      preservedJourneyStates:priorPaths.map(p=>p.state),activation,contention,timing},null,2));
   } else {
   const legacy = catalogue();
   const verify = () => psql('', ['-f', 'supabase/operations/verify-phase-three.sql']);

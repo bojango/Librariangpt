@@ -53,6 +53,53 @@ language sql set search_path='' as $$
   where work.sources->ref is distinct from excluded.sources->ref;
 $$;
 
+create function private.discovery_feedback_qualifies(f public.reading_feedback) returns boolean
+language sql immutable set search_path='' as $$
+  select nullif(btrim(f.user_feedback),'') is not null and coalesce(
+    (f.sentiment='Positive' and f.evidence_strength='Strong' and f.confidence in ('Medium','High'))
+    or (f.generalisable and f.evidence_strength in ('Moderate','Strong') and f.confidence in ('Medium','High')),false);
+$$;
+
+-- Admit only explicitly selected, revision-matched feedback into previously
+-- untouched book scopes. Migration and browser startup never call this.
+create function private.seed_librarian_discovery(p_owner uuid,p_feedback jsonb) returns jsonb
+language plpgsql set search_path='' set timezone='UTC' as $$
+declare selected public.reading_feedback[]; inserted integer;
+begin
+  perform private.recommendation_connector_check(p_owner);
+  if jsonb_typeof(p_feedback) is distinct from 'array' or octet_length(p_feedback::text)>1800
+    or jsonb_array_length(p_feedback) not between 1 and 6 or exists(
+      select 1 from jsonb_array_elements(p_feedback) x
+      where jsonb_typeof(x) is distinct from 'object' or x-array['feedback_id','revision']<>'{}'
+        or coalesce(x->>'feedback_id','') !~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+        or coalesce(x->>'revision','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]+(Z|[+-][0-9]{2}(:?[0-9]{2})?)$'
+    ) then raise exception 'Select one to six feedback UUIDs and exact revisions' using errcode='22023'; end if;
+  if (select count(distinct (x->>'feedback_id')::uuid) from jsonb_array_elements(p_feedback) x)
+      <>jsonb_array_length(p_feedback) then
+    raise exception 'Duplicate feedback in activation selection' using errcode='22023';
+  end if;
+  -- The normal feedback trigger locks the source before it touches work too.
+  select array_agg(src.feedback) into selected from (
+    select f as feedback from jsonb_array_elements(p_feedback) x
+    join public.reading_feedback f on f.id=(x->>'feedback_id')::uuid and f.user_id=p_owner
+      and f.updated_at=(x->>'revision')::timestamptz
+    where private.discovery_feedback_qualifies(f) order by f.id for share of f
+  ) src;
+  if coalesce(cardinality(selected),0)<>jsonb_array_length(p_feedback) then
+    return jsonb_build_object('status','stale_or_ineligible','queued',0);
+  end if;
+  if (select count(distinct book_id) from unnest(selected))>3 then
+    raise exception 'Select feedback about at most three books' using errcode='22023';
+  end if;
+  insert into private.librarian_discovery_work(user_id,scope,sources,available_at)
+    select p_owner,'book:'||f.book_id,jsonb_object_agg('feedback:'||f.id,f.updated_at::text),
+      clock_timestamp()+interval '15 minutes'
+    from unnest(selected) f group by f.book_id order by f.book_id
+    on conflict(user_id,scope) do nothing;
+  get diagnostics inserted=row_count;
+  return jsonb_build_object('status','ready','queued',inserted);
+end $$;
+
 create function private.signal_librarian_discovery() returns trigger
 language plpgsql security definer set search_path='' as $$
 declare f public.reading_feedback; changed jsonb; topic text;
@@ -68,10 +115,7 @@ begin
     if f.user_id is null then return null; end if;
     changed:=private.recommendation_feedback_content(f);
     if tg_op='UPDATE' and changed=private.recommendation_feedback_content(old) then return null; end if;
-    if nullif(btrim(f.user_feedback),'') is null or not (
-      (f.sentiment='Positive' and f.evidence_strength='Strong' and f.confidence in ('Medium','High'))
-      or (f.generalisable and f.evidence_strength in ('Moderate','Strong') and f.confidence in ('Medium','High'))
-    ) then
+    if not private.discovery_feedback_qualifies(f) then
       if tg_op='UPDATE' then
         update private.librarian_discovery_work set version=version+1,lease_token=null,lease_until=null,
           sources=sources||jsonb_build_object('feedback:'||f.id,f.updated_at::text)
@@ -316,6 +360,12 @@ begin
     where 'journey:'||h.path_id=p_scope and h.revision=w.sources->>p_scope
   )) then return jsonb_build_object('status','stale'); end if;
   if decision='researched' and inputs->'signals'='{}' then return jsonb_build_object('status','stale'); end if;
+  if jsonb_array_length(p_result->'candidates')>0 then
+    -- Hold the dependency view stable while choosing whether to recommend.
+    begin
+      lock table private.reading_order_dependencies,private.reading_order_overrides in share mode nowait;
+    exception when lock_not_available then return jsonb_build_object('status','busy'); end;
+  end if;
 
   for candidate in select value from jsonb_array_elements(p_result->'candidates') loop
     if jsonb_typeof(candidate) is distinct from 'object'
@@ -411,6 +461,7 @@ end $$;
 revoke all on private.librarian_discovery_work,private.librarian_discovery_receipts,private.librarian_discovery_identifiers
   from public,anon,authenticated,service_role;
 revoke all on function private.queue_librarian_discovery(uuid,text,text,text),private.signal_librarian_discovery(),
+  private.discovery_feedback_qualifies(public.reading_feedback),private.seed_librarian_discovery(uuid,jsonb),
   private.librarian_discovery_inputs(private.librarian_discovery_work),private.librarian_journey_horizons(uuid),
   private.claim_librarian_discovery(uuid,integer,boolean),private.retry_librarian_discovery(uuid,text,bigint,uuid,text),
   private.librarian_discovery_status(),private.resolve_librarian_discovery(jsonb),

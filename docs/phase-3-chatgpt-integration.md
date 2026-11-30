@@ -2,7 +2,7 @@
 
 Reading Room and Supabase own reading state and reader decisions. ChatGPT captures attributable evidence and reasons over bounded snapshots. Supabase revalidates evidence, eligibility and revisions at publication. Reader-confirmed starts, finishes, ratings, edits, deferrals, locks and journey decisions continue through the existing owner-authenticated app. The proposed activation below requires separate approval after the application release.
 
-Phase 3E adds proactive work after substantive feedback, continuous journey planning and a separate cloud worker. During Phase 3E activation, use the new Books project and scheduled task instructions for proactive discovery. The first-activation steps at the end of this document describe the initial Phase 3 pilot. [Phase 3E connector and operating instructions](phase-3e-proactive-librarian.md#books-project-and-scheduled-worker)
+Phase 3E adds proactive work after substantive feedback, continuous journey planning and a separate cloud worker. During Phase 3E activation, use the new Books project and scheduled task instructions for proactive discovery. The first-activation steps at the end of this document describe the initial Phase 3 pilot. [Phase 3E connector and operating instructions](phase-3e-proactive-librarian.md#books-project-and-scheduled-worker) · [Standalone scheduled capability test](phase-3e-scheduled-capability-test.md)
 
 ## Connection and common rules
 

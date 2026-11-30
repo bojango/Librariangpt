@@ -2,6 +2,8 @@
 
 Phase 3E builds from production Phase 3 at generation 130. ChatGPT interprets the reader’s evidence, researches books and dependencies, and decides which changes to propose. Supabase keeps canonical identities, source revisions, work leases, publications and reader decisions. Reading Room displays the committed state and collects reader decisions. The Phase 3 feedback, context, recommendation, thematic path and Up Next entry points remain the integration surface. [Phase 3 architecture](phase-3-librarian-intelligence.md) · [Local migration](../supabase/migrations/20261130092923_phase3e_proactive_librarian.sql)
 
+Generation 131 preparation and the populated-backup rehearsal are documented in the [release readiness runbook](phase-3e-release-readiness.md).
+
 ## When to research
 
 | Signal | First action |
@@ -54,6 +56,7 @@ Use the existing Supabase SQL connector for project `fbbpovieqfsjunmqtxvf`. Read
 | Function in `private` | Contract |
 | --- | --- |
 | `librarian_discovery_status()` | Read configured owner, pending and due counts, external-research limitations and fresh short horizons. No claims or writes. |
+| `seed_librarian_discovery(owner, feedback jsonb)` | An explicitly approved initial activation can seed up to six existing feedback IDs and exact revisions across no more than three books. Previously observed book scopes are skipped. The migration and ordinary startup leave the queue unseeded. |
 | `claim_librarian_discovery(owner, limit integer=2, due_only boolean=true)` | Return up to three exclusive 20-minute leases with `scope`, `version`, `lease_token`, `fingerprint` and live `inputs.signals` keyed by stable refs. Use the default for scheduled runs. A conversational pass may use `false` for new work; retries keep their backoff. |
 | `lookup_librarian_discoveries(owner, titles jsonb)` | Read up to eight exact title and author lookups, with optional identifiers. Return canonical identity, catalogue matches, ownership, availability, recommendation ID and exclusion status before publication. |
 | `publish_librarian_discovery(owner, scope, version, token, fingerprint, result jsonb)` | Atomically complete one claim. The result has `decision`, `reason`, `research_sources` for researched outcomes and `candidates` (zero to four). Successful candidates return canonical `book_id`, optional catalogue `work_key` and optional Phase 3C `recommendation_id`. Exact retries return `duplicate`. |
@@ -90,6 +93,8 @@ Keep **Reading Check-in** on its existing bridge and thresholds. Route only the 
 
 OpenAI documents plugin availability for ChatGPT Work cloud scheduled tasks. The development run independently opened real author and publisher pages and confirmed read-only project SQL access as `postgres`. The exact unattended Books task and its connector approvals require a dry run in that runtime. Before authorising writes, manually run the intended cloud task in dry-run mode with the actual Books permissions. Require its transcript to show both the connector’s read-only identity result and a genuine web tool call with a source and supported fact. After that, observe one scheduled dry run with the same prompt and permissions. A blocked confirmation, missing web tool, or a citation written without a tool call fails the gate. If the scheduled surface cannot satisfy the gate, keep conversational processing available and retain scheduled work with an explicit limitation. [OpenAI scheduled task capabilities](https://learn.chatgpt.com/docs/automations) · [OpenAI cloud task setup](https://developers.openai.com/training/walkthroughs/scheduled-tasks)
 
+The [standalone capability prompt](phase-3e-scheduled-capability-test.md) is suitable for a one-off, read-only run before activation.
+
 A genuine read-only development example considered **Jungle of Stone** for its documented nineteenth-century Central American field expeditions and historical investigation. Its appeal is an inference from the reader’s simulated interest. Its drawback may be slower biographical setup and less modern survey science. **Tyrannosaur Canyon** supplies a neighbouring fictional field-discovery thread, with palaeontology and thriller stakes. The authors’ description of **Thunderhead** supports Nora Kelly context for her later books. That supplies a possible beneficial relationship, with insufficient evidence here for an essential prerequisite. No result of this demonstration was written to the production library. [William Carlsen](https://www.williamcarlsen.com/) · [Douglas Preston on Tyrannosaur Canyon](https://www.prestonchild.com/books/preston/tyrannosaur/) · [Preston and Child on Thunderhead](https://www.prestonchild.com/books/thunderhead/) · [Hachette on Monkey God](https://www.hachettebookgroup.com/titles/douglas-preston/the-lost-city-of-the-monkey-god/9781455569410/)
 
 ## Homepage and browser evidence
@@ -102,7 +107,7 @@ See [browser screenshots and fixtures](evidence/reading-room-phase-3e/README.md)
 
 The historical replay uses isolated reader, book and session data. The research response and essential dependency in the test are controlled simulations with reserved example domains. The test covers enthusiastic Monkey God feedback, fiction and nonfiction discovery, canonical reuse, an unowned proposal, reader acceptance, nonfiction sequence change, pins, a science-fiction detour, horizon research, dependency enforcement and an informed override. Browser tests cover both themes, mobile WebKit, long titles, large timelines, dock navigation, proposals, explicit Wishlist and Up Next actions, progress and NFC recovery.
 
-The native migration rehearsal uses a fresh schema-only production export and a loopback PostgreSQL 17 role fixture. The migration runs as restricted `postgres` without JWT parameter SET privileges. Rehearsal verifies rollback and commit, unchanged protected fixture tables, owner isolation, private connector ACLs and RLS. Keep consolidated release testing, hosted PostgREST and advisor checks, the next PWA shell generation, physical iPhone verification and connector activation for release review.
+The development migration rehearsal used a schema-only production export. The generation 131 rehearsal used a fresh populated backup, a restricted PostgreSQL role and exact before/after integrity checks. Hosted PostgREST and advisor checks, physical iPhone verification and connector activation are cutover gates. [Consolidated release evidence](phase-3e-release-readiness.md)
 
 In-app dependency acknowledgements are available from journeys. In the Books conversation, raise essential-order warnings before recording a named intent to proceed out of order. The existing standalone Book and NFC start actions retain their original behaviour.
 
