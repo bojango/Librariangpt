@@ -15,6 +15,7 @@ const wishlist = bookId(2);
 const recommendation = bookId(3);
 const edition = bookId(11);
 const otherEdition = bookId(12);
+const wishlistEdition = bookId(13);
 const active = bookId(21);
 const completed = bookId(22);
 const automatic = 'https://covers.openlibrary.org/b/id/100-L.jpg';
@@ -73,6 +74,7 @@ test('scanner migration preserves legacy covers, work identity, lifecycle histor
       ('${edition}','${work}','0316153400',336,'${chosen}','Open Library',true),
       ('${otherEdition}','${work}',null,356,'${automatic}','Automatic · Open Library',true);
     update public.editions set isbn13='${second}' where id='${otherEdition}';
+    insert into public.editions(id,book_id,google_books_volume_id) values ('${wishlistEdition}','${wishlist}','existing-volume');
     insert into public.library_entries(user_id,book_id,overall_status,ownership_status,current_edition_id,current_page,total_pages) values
       ('${owner}','${work}','Currently Reading','Owned','${edition}',290,302),('${owner}','${wishlist}','Wishlist','Not Owned',null,null,null);
     insert into public.recommendations(user_id,book_id,recommendation_status) values ('${owner}','${recommendation}','New');
@@ -128,6 +130,12 @@ test('scanner migration preserves legacy covers, work identity, lifecycle histor
   await db.exec('reset role');
   assert.equal(await scalar('select exact_edition from private.narrative_position($1,$2)', [owner, active]), true);
   assert.equal(await scalar('select count(*) from private.narrative_read_spans($1,$2)', [owner, active]), 0);
+  const readingProgress = await scalar('select public.save_reading_progress($1,302,302)', [work]);
+  assert.equal(readingProgress.progress_percent, 100);
+  await db.query("update public.reading_sessions set status='Paused' where id=$1", [active]);
+  await db.query("update public.library_entries set overall_status='Paused' where book_id=$1", [work]);
+  assert.equal(await scalar('select public.start_reading($1,$2,356)', [work, otherEdition]), active);
+  assert.equal(await scalar('select total_pages from public.reading_sessions where id=$1', [active]), 302);
 
   await db.exec("set role service_role; select set_config('request.jwt.claim.sub','',false)");
   await db.query('update public.books set cover_url_preferred=$1 where id=$2', [improved, work]);
@@ -146,9 +154,11 @@ test('scanner migration preserves legacy covers, work identity, lifecycle histor
   const provider = (code, title) => ({ isbn13: code, title, authors: ['Example Author'], publisher: 'Example Press', provider: 'Google Books' });
   for (const [code, id, title, action] of [[outsider, wishlist, 'Wishlist Title', 'library'], [fixture, recommendation, 'Recommended Title', 'wishlist']]) {
     const result = provider(code, title);
+    if (id === wishlist) result.google_books_volume_id = 'existing-volume';
     assert.equal((await lookup(code)).state, 'lookup');
     const resolved = await lookup(code, null, result);
     assert.equal(resolved.book_id, id);
+    if (id === wishlist) assert.equal(resolved.edition_id, wishlistEdition);
     assert.equal((await save(code, resolved, { action, result })).added, true);
   }
   assert.equal(await scalar('select count(*) from public.books'), 3);

@@ -63,7 +63,7 @@ The migration has been exercised in disposable PostgreSQL through PGlite with th
 ## Verification
 
 - Generation 133 versus 134, cold same-host fixture loads with six measured runs per browser after warm-up. Median shell handoff was 327.5 → 334 ms in Chromium and 846.5 → 857 ms in iPhone-profile WebKit. Startup made zero scanner asset requests. The compiled app bundle was 445,401 → 447,806 bytes and 131,488 → 132,080 bytes gzip. These are local measurements with synthetic data.
-- The full browser regression run passed 349 tests with one existing desktop skip for a mobile-only navigation check. The 496-test unit and database suite passed. Runtime architecture and Edge Function build checks passed.
+- The full browser regression run passed 349 tests with one existing desktop skip for a mobile-only navigation check. All 18 focused follow-up browser checks and all 496 unit and database tests passed. Runtime architecture and Edge Function build checks passed.
 - The scanner’s fallback URI is on the application origin. The tests use synthetic camera frames to exercise real EAN-13 decoding and mock the native route to verify capability selection.
 - Mobile fixture screenshots: [continuous scanner](images/barcode/continuous-scanner.png), [matched Wishlist edition](images/barcode/wishlist-match.png), [active reading edition prompt](images/barcode/edition-conflict.png), [Library Accuracy](images/barcode/library-accuracy.png).
 
