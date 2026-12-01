@@ -8,7 +8,7 @@ const buttonStyle=node=>{
 };
 
 for(const theme of ['reading-room','terminal']) {
- test(`existing Bobiverse and Jurassic Park shelves link by ID and preserve interactions in ${theme}`,async({page},info)=>{
+ test(`existing Bobiverse and Jurassic Park shelves link by ID and preserve interactions with ${theme} stored`,async({page},info)=>{
   const mock=await fixture(page,{theme,related:true,backend:false});
   for(const [book,heading,href,titles,author] of [
    ['bob','Bobiverse','#/collection/series%3Abob-series',['For We Are Many','All These Worlds','The Bobiverse'],'More by Dennis E. Taylor'],
@@ -57,7 +57,7 @@ for(const theme of ['reading-room','terminal']) {
   expect(mock.mutations.filter(m=>!['refresh_up_next','related-books','book-background-enrich'].includes(m.table))).toEqual([]);
  });
 
- test(`collection card buttons reuse homepage progress sizing and effects in ${theme}`,async({page})=>{
+ test(`collection card buttons reuse homepage progress sizing and effects with ${theme} stored`,async({page})=>{
   await fixture(page,{theme});
   for(const width of [390,1024]) {
    await page.setViewportSize({width,height:844});await page.goto('/#/home');

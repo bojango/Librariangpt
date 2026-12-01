@@ -2,13 +2,15 @@ import { chrome } from '../ui/chrome.js';
 import { bookStatusPills, cover as baseCover, esc, estimatedWordCount, findBookUrl, fmtDate, pagesPerDay, progressPct, progressText, readingDayCount, statusPill } from '../ui/format.js';
 import { formatMetadataLanguage, formatPublicationPlace, selectGoodreadsRating } from '../utils/metadata.js';
 import { positivePageCount, recordedReadingPageCount } from '../utils/reading-pages.js';
-import { relatedBooksMarkup } from '../features/related-books.js';
+import { bookShelfCard, relatedBooksMarkup } from '../features/related-books.js';
+import { workRouteId } from '../features/collections.js';
 import { librarianNoteMarkup } from './librarian-note.js';
 import { awardsSection } from '../features/accolades.js';
 import { uiCopyHtml } from '../ui/copy.js';
 import { bookReadingTime, durationHms } from '../utils/reading-time.js';
 import { canQueueBook } from '../features/up-next.js';
 import { confirmedSectionLabel } from '../features/chapter-map.js';
+import { journeyProgress } from './thematic-paths.js';
 
 const cover = book => baseCover(book, '', { eager: true, high: true });
 
@@ -161,7 +163,7 @@ export function bookDetailView(state) {
     <div class="meta"><span class="status-group">${external ? statusPill('Not in Library') : bookStatusPills(book)}</span>${tags.map(tag => `<span class="badge">${esc(tag)}</span>`).join('')}${availability && (external || recommendation) ? `<span class="badge">${esc(availability)}</span>` : ''}</div>
     <div class="rating-strip rating-primary-row">${goodreads ? ratingCard(goodreads) : goodreadsUnavailableCard()}${recommendation || external ? compatibilityCard(recommendation) : ''}${external ? '' : userRatingCard(book)}</div>
     ${external ? acquisition : `${startReadingAction(book)}${recommendation && book.ownership_status === 'Not Owned' ? `<div class="detail-actions recommendation-actions">${findCopy}</div>` : ''}${librarianNoteMarkup(book, detail.latestReadingNote)}`}
-    ${synopsisSection}${recommendationPanel(recommendation)}${journeyContext(detail)}${awardsSection(detail.accolades)}${personal}${visibleMetadata(book, external)}${external ? '' : `${metadata(detail)}${relatedBooksMarkup(book,state)}`}</div></section>`;
+    ${synopsisSection}${recommendationPanel(recommendation)}${readingOrder(detail)}${awardsSection(detail.accolades)}${personal}${journeysSection(detail.journeys)}${visibleMetadata(book, external)}${external ? '' : `${metadata(detail)}${relatedBooksMarkup(book,state)}`}</div></section>`;
   const labelled = content
     .replace('>Synopsis<', `>${uiCopyHtml('book.synopsis')}<`)
     .replace('>Your review<', `>${uiCopyHtml('book.yourReview')}<`);
@@ -179,9 +181,25 @@ function recommendationPanel(recommendation) {
   </section>`;
 }
 
-function journeyContext(detail) {
-  const journeys = detail.journeys || [];
+function readingOrder(detail) {
   const warnings = (detail.readingOrder || []).filter(item => item.level !== 'flexible' && !item.completed && !item.overridden);
-  return `${warnings.length ? `<section class="book-journey-context"><h2>Reading order</h2>${warnings.map(item => `<aside class="journey-order-warning"><strong>${esc(item.prerequisite_title)} first · ${esc(item.level.replaceAll('_', ' '))}</strong><p>${esc(item.reason)}</p></aside>`).join('')}</section>` : ''}
-    ${journeys.length ? `<section class="book-journey-context"><h2>Reading journeys</h2><ul>${journeys.map(item => `<li><a href="#/journey/${encodeURIComponent(item.id)}">${esc(item.title)}</a><span>${item.association === 'awaiting_approval' ? 'Awaiting approval' : item.state === 'paused' ? 'Paused journey' : 'In reading order'}</span></li>`).join('')}</ul></section>` : ''}`;
+  return warnings.length ? `<section class="book-journey-context"><h2>Reading order</h2>${warnings.map(item => `<aside class="journey-order-warning"><strong>${esc(item.prerequisite_title)} first · ${esc(item.level.replaceAll('_', ' '))}</strong><p>${esc(item.reason)}</p></aside>`).join('')}</section>` : '';
+}
+
+function journeysSection(journeys = []) {
+  if (!journeys.length) return '';
+  const memberships = journeys.map(journey => {
+    const label = journey.association === 'awaiting_approval' ? 'Awaiting approval' : journey.state === 'paused' ? 'Paused journey' : '';
+    const cards = (journey.upcoming || []).filter(book => book.book_id || book.work_key).map(book => {
+      const id = workRouteId({ book_id: book.book_id, key: book.work_key });
+      return bookShelfCard({ ...book, id }, `#/book/${encodeURIComponent(id)}`);
+    }).join('');
+    return `<article class="book-journey">
+      <h3><a href="#/journey/${encodeURIComponent(journey.id)}">${esc(journey.title)}</a></h3>
+      ${journey.progress ? journeyProgress(journey) : ''}
+      ${label ? `<p class="journey-label">${label}</p>` : ''}
+      ${cards ? `<div class="shelf" role="region" aria-label="Upcoming books in ${esc(journey.title)}">${cards}</div>` : ''}
+    </article>`;
+  }).join('');
+  return `<section class="book-journeys" aria-labelledby="book-journeys-heading"><h2 id="book-journeys-heading">Journeys</h2>${memberships}</section>`;
 }

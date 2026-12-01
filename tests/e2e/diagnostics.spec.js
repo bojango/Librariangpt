@@ -94,7 +94,7 @@ test('Appearance editor saves typed slider values cleanly without rerendering th
   await page.getByRole('button', { name: 'Customise appearance' }).click();
   const editor = page.getByRole('dialog', { name: 'Customise interface' });
   await expect(editor).toBeVisible();
-  for (const name of ['Preset', 'Typography', 'Colours', 'Geometry & density', 'Navigation', 'Labels & titles']) {
+  for (const name of ['Typography', 'Colours', 'Geometry & density', 'Navigation', 'Labels & titles']) {
     await expect(editor.getByRole('tab', { name })).toBeVisible();
   }
   await editor.getByRole('tab', { name: 'Typography' }).click();

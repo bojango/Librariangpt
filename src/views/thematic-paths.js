@@ -9,7 +9,7 @@ const readingLabel = { completed: 'Completed', current: 'Currently reading', pau
 const orderLabel = { essential: 'Essential', strongly_advised: 'Strongly advised', beneficial: 'Beneficial' };
 const pendingLabel = count => `${count} ${count === 1 ? 'addition' : 'additions'} to review`;
 
-function progress(path) {
+export function journeyProgress(path) {
   const {read,total} = path.progress;
   return `<div class="journey-progress"><span>${read} of ${total} read</span><progress class="collection-progress" value="${read}" max="${total || 1}" aria-label="${esc(path.title)} reading progress"></progress></div>`;
 }
@@ -17,7 +17,7 @@ function progress(path) {
 function pathCard(path) {
   const label = path.pending_addition_count ? pendingLabel(path.pending_addition_count)
     : stateLabel[path.state] || (path.current_focus ? 'Current focus' : path.pending_id ? 'Changes to review' : 'Open');
-  return `<article class="journey-card"><div><h3><a href="${href(path.id)}">${esc(path.title)}</a></h3><p>${esc(path.description)}</p></div>${label ? `<span class="journey-label">${esc(label)}</span>` : ''}${path.state !== 'proposed' && path.progress.total ? progress(path) : ''}</article>`;
+  return `<article class="journey-card"><div><h3><a href="${href(path.id)}">${esc(path.title)}</a></h3><p>${esc(path.description)}</p></div>${label ? `<span class="journey-label">${esc(label)}</span>` : ''}${path.state !== 'proposed' && path.progress.total ? journeyProgress(path) : ''}</article>`;
 }
 
 export function thematicPathsSection(data) {
@@ -69,7 +69,7 @@ export function homeJourney(paths = [], library = []) {
   return `<section class="home-journey" aria-labelledby="home-journey-title">
     <header class="home-journey-head"><div><h2 id="home-journey-title">Reading Journey</h2><p>${esc(path.title)}</p></div>
     <a class="home-journey-link" href="${href(path.id)}">View journey <span aria-hidden="true">→</span></a></header>
-    <div class="home-journey-meta">${progress(path)}${pending}${outside ? '<span>You’re currently reading outside this journey.</span>' : ''}</div>
+    <div class="home-journey-meta">${journeyProgress(path)}${pending}${outside ? '<span>You’re currently reading outside this journey.</span>' : ''}</div>
     <div class="journey-film" tabindex="0" data-journey-timeline="${esc(path.id)}" role="region" aria-label="Browse reading journey"><ol>${cards}</ol></div>
   </section>`;
 }
@@ -169,5 +169,5 @@ export function thematicPathView(state, path, {loading = false, error = false} =
   const reviewHistory = decisions.length ? `<details class="journey-revisions"><summary>Addition decisions</summary><ul>${decisions.map(item => `<li><p><strong>${item.action === 'accept_addition' ? 'Accepted' : 'Rejected'}</strong> ${esc(item.title)} · ${fmtDate(item.recorded_at)}</p></li>`).join('')}</ul></details>` : '';
   const warnings = path.reading_order?.filter(item => orderLabel[item.level] && !item.completed && !item.overridden) || path.order_warnings;
   const moveable = entry => entry?.book?.reading_state === 'upcoming' && !entry.book.completed && !entry.reader_pinned && entry.selection !== 'skipped';
-  return shell(`<header class="collection-heading"><p class="eyebrow">Librarian journey · ${path.current_focus ? 'Current focus' : stateLabel[path.state] || 'Open'}</p><h1 tabindex="-1">${esc(path.title)}</h1><p>${esc(path.description)}</p><div class="journey-origin"><h2>Why the Librarian created it</h2><p>${esc(path.origin_reason)}</p></div>${path.progress.total ? progress(path) : ''}</header>${management}${edit}${pendingAdditionReview(path)}${proposalReview(path,state)}${path.entries.length ? `<section><h2>Reading order</h2>${editable ? '<p class="journey-book-reason">The Librarian can reorder upcoming books. Pinned positions stay where you put them.</p>' : ''}${history}<ol class="collection-book-list">${path.entries.map((entry,index) => journeyBook(entry,state,{editable,first:!moveable(path.entries[index-1]),last:!moveable(path.entries[index+1]),actions:path.state!=='archived',warnings})).join('')}</ol></section>` : ''}${reviewHistory}`);
+  return shell(`<header class="collection-heading"><p class="eyebrow">Librarian journey · ${path.current_focus ? 'Current focus' : stateLabel[path.state] || 'Open'}</p><h1 tabindex="-1">${esc(path.title)}</h1><p>${esc(path.description)}</p><div class="journey-origin"><h2>Why the Librarian created it</h2><p>${esc(path.origin_reason)}</p></div>${path.progress.total ? journeyProgress(path) : ''}</header>${management}${edit}${pendingAdditionReview(path)}${proposalReview(path,state)}${path.entries.length ? `<section><h2>Reading order</h2>${editable ? '<p class="journey-book-reason">The Librarian can reorder upcoming books. Pinned positions stay where you put them.</p>' : ''}${history}<ol class="collection-book-list">${path.entries.map((entry,index) => journeyBook(entry,state,{editable,first:!moveable(path.entries[index-1]),last:!moveable(path.entries[index+1]),actions:path.state!=='archived',warnings})).join('')}</ol></section>` : ''}${reviewHistory}`);
 }

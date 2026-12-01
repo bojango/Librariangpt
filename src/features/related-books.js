@@ -23,18 +23,26 @@ function statusBadge(item) {
   return `<span title="${esc(status.label)}" aria-label="${esc(status.label)}" style="position:absolute;right:7px;top:7px;z-index:4;display:grid;place-items:center;width:27px;height:27px;border:1px solid rgba(17,16,15,.28);background:rgba(241,238,229,.94);color:#171512;font:700 16px/1 system-ui;border-radius:999px;box-shadow:0 2px 8px rgba(0,0,0,.16)">${esc(status.icon)}</span>`;
 }
 
-function card(item) {
+export function bookShelfCard(item, href = null) {
   item = normaliseRelatedItem(item);
+  if (href) {
+    const id = item.book_id || item.id;
+    return `<a class="book-card shelf-book-link" href="${esc(href)}" data-open-book="${esc(id)}" aria-label="Open ${esc(item.title)}">${cardContent(item)}</a>`;
+  }
   const isExternal = item.kind === 'external';
   const attrs = isExternal
     ? `data-related-external="${esc(relatedDiscoveryKey(item))}" tabindex="0" role="button" aria-label="View ${esc(item.title)}"`
     : `data-open-book="${esc(item.book_id || item.id)}" tabindex="0" role="button" aria-label="Open ${esc(item.title)}"`;
-  return `<article class="book-card" ${attrs}><div style="position:relative">${cover(item)}${statusBadge(item)}</div><div class="book-title">${esc(item.title)}</div><div class="book-author">${esc(item.authors || item.author || 'Unknown author')}</div></article>`;
+  return `<article class="book-card" ${attrs}>${cardContent(item)}</article>`;
+}
+
+function cardContent(item) {
+  return `<div style="position:relative">${cover(item)}${statusBadge(item)}</div><div class="book-title">${esc(item.title)}</div><div class="book-author">${esc(item.authors || item.author || 'Unknown author')}</div>`;
 }
 
 function shelf(title, note, items,collectionHref=null) {
   if (!items?.length) return '';
-  return `<section class="section" style="margin-top:34px"><div class="section-header"><div><h2>${collectionHref?`<a class="series-collection-link" href="${esc(collectionHref)}">${esc(title)}</a>`:esc(title)}</h2>${note ? `<p style="margin:5px 0 0;color:var(--muted);font-size:12px">${esc(note)}</p>` : ''}</div></div><div class="shelf">${items.map(card).join('')}</div></section>`;
+  return `<section class="section" style="margin-top:34px"><div class="section-header"><div><h2>${collectionHref?`<a class="series-collection-link" href="${esc(collectionHref)}">${esc(title)}</a>`:esc(title)}</h2>${note ? `<p style="margin:5px 0 0;color:var(--muted);font-size:12px">${esc(note)}</p>` : ''}</div></div><div class="shelf">${items.map(item => bookShelfCard(item)).join('')}</div></section>`;
 }
 
 function discoveryModal(item, originBookId) {

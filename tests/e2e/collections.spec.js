@@ -4,7 +4,7 @@ import {fixture} from '../helpers/collection-app.js';
 
 test.use({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
 
-for(const theme of ['reading-room','terminal']) test(`three collection screens, canonical status and catalogue-only navigation in ${theme}`,async({page},info)=>{
+for(const theme of ['reading-room','terminal']) test(`three collection screens, canonical status and catalogue-only navigation with ${theme} stored`,async({page},info)=>{
  const mock=await fixture(page,{theme});
  await page.getByRole('link',{name:'Collections',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Collections',exact:true,level:1})).toBeVisible();
@@ -131,7 +131,7 @@ test('overview author toggle, embossed cards and consolidated subseries navigati
  await expect(page.locator('.collection-book-order').first()).toHaveText('1995 · Pendergast #1');
 });
 
-for(const theme of ['reading-room','terminal']) test(`native cover shelves, safe areas and menu clearance in ${theme}`,async({page},info)=>{
+for(const theme of ['reading-room','terminal']) test(`native cover shelves, safe areas and menu clearance with ${theme} stored`,async({page},info)=>{
  const mock=await fixture(page,{theme});await page.goto('/#/collection/preston-child');
  const shelf=page.locator('[data-cover-shelf="collection-hero"]');
  await expect(shelf.locator('.collection-shelf-book')).toHaveCount(31);

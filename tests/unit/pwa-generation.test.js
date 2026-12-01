@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 
-test('generation 135 document, worker and built app stay on the same generation', async () => {
+test('generation 136 document, worker and built app stay on the same generation', async () => {
   const [html, worker, built] = await Promise.all([
     readFile('index.html', 'utf8'),
     readFile('sw.js', 'utf8'),
     readFile('dist/app.js', 'utf8')
   ]);
-  assert.match(html, /reading-room-generation" content="135"/);
-  assert.match(html, /dist\/app\.js\?v=135/);
-  assert.match(worker, /const GENERATION = '135'/);
+  assert.match(html, /reading-room-generation" content="136"/);
+  assert.match(html, /dist\/app\.js\?v=136/);
+  assert.match(worker, /const GENERATION = '136'/);
   assert.match(worker, /reading-room-shell-v\$\{GENERATION\}/);
   assert.match(worker, /jetbrains-mono-regular\.ttf/);
   assert.match(worker, /jetbrains-mono-semibold\.ttf/);
@@ -19,7 +19,7 @@ test('generation 135 document, worker and built app stay on the same generation'
   assert.match(worker, /ibm-plex-mono-regular\.woff2/);
   assert.match(worker, /space-mono-regular\.woff2/);
   assert.match(worker, /key\.startsWith\('reading-room-shell-'\) && key !== SHELL/);
-  assert.doesNotMatch(`${html}\n${worker}`, /(?:generation|shell|app\.js\?v=)[^\n]{0,20}134/i);
+  assert.doesNotMatch(`${html}\n${worker}`, /(?:generation|shell|app\.js\?v=)[^\n]{0,20}135/i);
   assert.match(built, /book-librarian-note/);
   assert.match(built, /nfc_app_destination/);
   assert.match(built, /Copy NFC book ID/);
@@ -36,7 +36,7 @@ test('worker bypasses signed avatars and API responses and preserves offline cov
     URL, Response,
     fetch: async () => { throw new Error('Offline'); },
     caches: {
-      keys: async () => ['reading-room-covers-v3', 'reading-room-covers-v4', 'reading-room-shell-v134', 'reading-room-shell-v135'],
+      keys: async () => ['reading-room-covers-v3', 'reading-room-covers-v4', 'reading-room-shell-v135', 'reading-room-shell-v136'],
       delete: async key => { deleted.push(key); },
       open: async () => ({ match: async request => request.url === cover ? cachedCover : undefined })
     },
@@ -49,7 +49,7 @@ test('worker bypasses signed avatars and API responses and preserves offline cov
   let lifetime;
   handlers.get('activate')({ waitUntil: work => { lifetime = work; } });
   await lifetime;
-  assert.deepEqual(deleted, ['reading-room-covers-v3', 'reading-room-shell-v134']);
+  assert.deepEqual(deleted, ['reading-room-covers-v3', 'reading-room-shell-v135']);
   assert.equal(claimed, true);
 
   function request(url, destination) {

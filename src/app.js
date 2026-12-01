@@ -45,7 +45,7 @@ async function isbnTool(kind, book = null) {
   const route = location.hash;
   const ownerId = store.value.session?.user?.id;
   try {
-    const tools = await import(new URL('./isbn-scanner.js?v=135', import.meta.url));
+    const tools = await import(new URL('./isbn-scanner.js?v=136', import.meta.url));
     if (route !== location.hash || ownerId !== store.value.session?.user?.id) return;
     const root = document.querySelector('#modal-root');
     const scan = id => {
@@ -65,7 +65,7 @@ async function isbnTool(kind, book = null) {
       changed: () => window.dispatchEvent(new CustomEvent('reading-room:refresh')) });
   } catch { toast('Scanner tools could not load. Check your connection and try again.', true); }
 }
-import { applyTheme, initialiseTheme, savedTheme, themeSelectorMarkup } from './ui/theme.js';
+import { initialiseTheme, READING_ROOM_THEME } from './ui/theme.js';
 import { FONT_OPTIONS, applyPreferences, cachePreferences, copySectionReset, effectiveAppearance, preferenceStatesEqual, readCachedPreferences, loadRemotePreferences, normalisePreferences, saveRemotePreferences, sectionReset, themeReset, updateAppearanceDraft, updateCopyDraft, validHex } from './ui/preferences.js';
 import { UI_COPY } from './ui/copy.js';
 import { escapeHtml } from './utils/text.js';
@@ -81,7 +81,7 @@ installHeaderGreetingClock();
 installStatusSurface();
 initialiseTheme();
 let preferences = readCachedPreferences();
-applyPreferences(preferences, savedTheme());
+applyPreferences(preferences);
 const store = createAppState();
 let router;
 let previousRoute = 'home';
@@ -440,7 +440,7 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
     try {
       const loadStarted = performance.now();
       diagnostics.event('book_detail_load_start', { book_id: route.bookId });
-      const nextDetail = detail || await loadBookDetail(route.bookId);
+      const nextDetail = detail || await loadBookDetail(route.bookId, store.value.collectionData?.thematicPaths);
       diagnostics.event('book_detail_load_complete', { book_id: route.bookId, duration_ms: Math.round(performance.now() - loadStarted) });
       if (!store.isCurrent(version) || store.value.route.name !== 'book' || store.value.route.bookId !== route.bookId) { diagnostics.event('route_render_cancelled', { route: route.name, mode, render_generation: version, reason: 'stale_render' }); return; }
       if (!nextDetail.book) {
@@ -616,7 +616,7 @@ async function refresh({ quiet = false, scope = 'library', bookId = null } = {})
       readingDataRevision += 1;
       const before = detailFingerprint(store.value.detail);
       clearRequestDedupe();
-      const detail = await loadBookDetail(bookId);
+      const detail = await loadBookDetail(bookId, quiet ? store.value.collectionData?.thematicPaths : []);
       if (!sameRoute(store.value.route, routeAtStart)) { diagnostics.event('refresh_skipped', { reason: 'route_changed', scope }); return; }
       store.value.detail = detail;
       if (detail.book && !detail.external) store.value.books = store.value.books.map(book => book.id === bookId ? detail.book : book);
@@ -1137,7 +1137,6 @@ app.addEventListener('click', async event => {
   }
   if (target.closest('[data-signout]')) { supabase.auth.signOut(); return; }
   if (target.closest('[data-add-book]')) { openAddBook(); return; }
-  if (target.closest('[data-library-accuracy]')) { void isbnTool('accuracy'); return; }
   if (target.closest('[data-upnext-id]')) { openUpNextDetails(store.value.upNext.find(item => String(item.queue_id || item.id) === target.closest('[data-upnext-id]').dataset.upnextId), store.value.books); return; }
   if (target.closest('[data-manage-upnext]')) {
     queueManager = openUpNextManager(mutateUpNext);
@@ -1295,33 +1294,33 @@ function toggleSynopsis(button) {
   button.dataset.expanded = expanded ? '0' : '1';
 }
 
-function appearanceEditorMarkup(draft, theme, section = 'preset') {
-  const active = theme;
+function appearanceEditorMarkup(draft, section) {
+  const active = READING_ROOM_THEME;
   const overrides = draft.appearanceOverrides[active] || {};
   const values = effectiveAppearance(draft, active);
   const inherited = key => !(key in overrides);
-  const sections = [['preset', 'Preset'], ['typography', 'Typography'], ['colours', 'Colours'], ['geometry', 'Geometry & density'], ['navigation', 'Navigation'], ['labels', 'Labels & titles']];
+  const sections = [['colours', 'Colours'], ['typography', 'Typography'], ['geometry', 'Geometry & density'], ['navigation', 'Navigation'], ['labels', 'Labels & titles']];
   const format = (key, value) => ['baseSize','headingAdjust','cardRadius','controlRadius','borderWidth','navHeight','navIconSize','navLabelSize'].includes(key) ? `${value}px` : ['lineHeight','letterSpacing','density'].includes(key) ? Number(value).toFixed(2) : value;
   const number = (key, label, min, max, step = 1) => `<label class="appearance-field">${label}<output data-pref-output="${key}">${format(key, values[key])}${inherited(key) ? ' · Default' : ''}</output><input type="range" data-pref="${key}" min="${min}" max="${max}" step="${step}" value="${values[key]}"></label>`;
   const colour = (key, label) => `<label class="appearance-field">${label}<output data-pref-output="${key}">${values[key]}${inherited(key) ? ' · Default' : ''}</output><span class="appearance-colour"><input type="color" data-pref="${key}" value="${values[key]}"><input class="input" data-pref="${key}" value="${values[key]}" aria-label="${label} hex value${inherited(key) ? ', canonical default' : ''}" maxlength="7"></span></label>`;
   const copyGroups = { nav:['nav.home','nav.library','nav.wishlist','nav.profile'], home:['home.currentlyReading','home.upNext','home.recommended','home.manage','home.seeMore','home.updateProgress','home.openBook'], library:['library.title','library.wishlist'], profile:['profile.title','profile.stats','profile.tasteProfile','profile.history','profile.readingRecord','profile.strongSignals','profile.frictionSignals','profile.completedReads'], book:['book.back','book.synopsis','book.librarianNote','book.yourReview','book.whyRecommended','book.progress'] };
   let body = '';
-  if (section === 'preset') body = `<div class="theme-selector" role="radiogroup" aria-label="Appearance preset">${[['reading-room','Reading Room'],['terminal','Terminal']].map(([id,label]) => `<button class="theme-option ${id === active ? 'active' : ''}" data-editor-theme="${id}" role="radio" aria-checked="${id === active}">${label}${Object.keys(draft.appearanceOverrides[id] || {}).length ? ' · Modified' : ''}</button>`).join('')}</div><p class="appearance-help">Customisations are saved separately for each canonical preset.</p>`;
   if (section === 'typography') body = `<label class="appearance-field">Font<select class="input" data-pref="font"><option value="">Use theme default</option>${FONT_OPTIONS.map(([id,label]) => `<option value="${id}" ${overrides.font === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label>${number('baseSize','Base text size',12,20)}${number('headingAdjust','Heading size',-8,8,1)}${number('lineHeight','Line height',1.2,1.8,.05)}${number('letterSpacing','Letter spacing',-.04,.12,.01)}<label class="appearance-field">Text weight<select class="input" data-pref="fontWeight"><option value="">Use theme default</option>${['400','500','600','700'].map(weight => `<option value="${weight}" ${overrides.fontWeight === weight ? 'selected' : ''}>${weight}</option>`).join('')}</select></label>`;
   if (section === 'colours') body = [['bg','Page background'],['surface','Surface / card'],['surfaceAlt','Secondary surface'],['text','Primary text'],['muted','Muted text'],['border','Border / divider'],['accent','Accent'],['activeBg','Active background'],['activeText','Active text']].map(([key,label]) => colour(key,label)).join('') + `<p class="appearance-warning" data-contrast-warning hidden>Some chosen foreground/background colours may have low contrast.</p>`;
   if (section === 'geometry') body = `${number('cardRadius','Card / panel radius',0,20)}${number('controlRadius','Control radius',0,16)}${number('borderWidth','Border width',0,3)}${number('density','Density / spacing',.85,1.2,.05)}`;
   if (section === 'navigation') body = `${number('navHeight','Navigation height',44,76)}${number('navIconSize','Navigation icon size',14,26)}${number('navLabelSize','Navigation label size',8,16)}<label class="appearance-check"><input type="checkbox" data-pref="showNavLabels" ${values.showNavLabels === false ? '' : 'checked'}> Show navigation labels</label>`;
   if (section === 'labels') body = Object.entries(copyGroups).map(([group, keys]) => `<section class="copy-group"><div><h3>${group === 'nav' ? 'Navigation' : group === 'book' ? 'Book Detail' : group[0].toUpperCase() + group.slice(1)}</h3><button class="text-action" data-copy-reset-section="${group}" type="button">Reset group</button></div>${keys.map(key => `<label class="appearance-field">${UI_COPY[key]}<input class="input" data-copy-key="${key}" value="${escapeHtml(draft.copyOverrides[key] || '')}" placeholder="Default: ${UI_COPY[key]}" maxlength="60"></label>`).join('')}</section>`).join('');
-  return `<div class="appearance-editor" role="dialog" aria-modal="true" aria-labelledby="appearance-editor-title"><header class="appearance-editor-head"><div><p class="eyebrow">Appearance</p><h2 id="appearance-editor-title">Customise interface</h2></div><button class="icon-btn" data-appearance-close aria-label="Close appearance editor">×</button></header><div class="appearance-tabs" role="tablist">${sections.map(([id,label]) => `<button data-appearance-section="${id}" role="tab" aria-selected="${id === section}">${label}</button>`).join('')}</div><div class="appearance-editor-body">${body}</div><footer class="appearance-editor-actions"><button class="btn" data-appearance-reset-section ${section === 'preset' ? 'disabled' : ''}>Reset section</button><button class="btn btn-danger" data-appearance-reset-theme>Reset theme</button><span class="appearance-dirty" data-appearance-dirty></span><button class="btn" data-appearance-revert>Revert</button><button class="btn btn-primary" data-appearance-save>Save</button></footer></div>`;
+  return `<div class="appearance-editor" role="dialog" aria-modal="true" aria-labelledby="appearance-editor-title"><header class="appearance-editor-head"><div><p class="eyebrow">Appearance</p><h2 id="appearance-editor-title">Customise interface</h2></div><button class="icon-btn" data-appearance-close aria-label="Close appearance editor">×</button></header><div class="appearance-tabs" role="tablist">${sections.map(([id,label]) => `<button data-appearance-section="${id}" role="tab" aria-selected="${id === section}">${label}</button>`).join('')}</div><div class="appearance-editor-body">${body}</div><footer class="appearance-editor-actions"><button class="btn" data-appearance-reset-section>Reset section</button><button class="btn btn-danger" data-appearance-reset-theme>Reset theme</button><span class="appearance-dirty" data-appearance-dirty></span><button class="btn" data-appearance-revert>Revert</button><button class="btn btn-primary" data-appearance-save>Save</button></footer></div>`;
 }
 
 function openAppearanceEditor() {
-  let saved = normalisePreferences(preferences); let draft = normalisePreferences(preferences); let theme = savedTheme(); let section = 'preset';
-  const root = showModal(appearanceEditorMarkup(draft, theme, section), 'appearance-backdrop');
+  let saved = normalisePreferences(preferences); let draft = normalisePreferences(preferences); let section = 'colours';
+  const theme = READING_ROOM_THEME;
+  const root = showModal(appearanceEditorMarkup(draft, section), 'appearance-backdrop');
   const modal = root.querySelector('.modal');
   const dirty = () => !preferenceStatesEqual(draft, saved);
   const syncDirty = () => { const slot = root.querySelector('[data-appearance-dirty]'); if (slot) slot.textContent = dirty() ? 'Unsaved changes' : ''; };
-  const repaint = () => { root.querySelector('.modal').innerHTML = appearanceEditorMarkup(draft, theme, section); syncDirty(); };
+  const repaint = () => { root.querySelector('.modal').innerHTML = appearanceEditorMarkup(draft, section); syncDirty(); };
   const previewAppearance = () => applyPreferences(draft, theme);
   const previewCopy = () => { previewAppearance(); renderRoute({ ...store.value.route }, { mode: 'refresh', detail: store.value.detail }); };
   const syncAppearanceOutput = key => {
@@ -1335,14 +1334,13 @@ function openAppearanceEditor() {
   modal.classList.add('appearance-modal');
   modal.addEventListener('click', async event => {
     const target = event.target.closest('button'); if (!target) return;
-    if (target.matches('[data-appearance-close]')) { if (dirty() && !confirm('Discard unsaved appearance changes?')) return; draft = normalisePreferences(saved); theme = draft.selectedTheme; applyTheme(theme); previewAppearance(); closeModal(); return; }
+    if (target.matches('[data-appearance-close]')) { if (dirty() && !confirm('Discard unsaved appearance changes?')) return; draft = normalisePreferences(saved); previewAppearance(); closeModal(); return; }
     if (target.dataset.appearanceSection) { section = target.dataset.appearanceSection; repaint(); return; }
-    if (target.dataset.editorTheme) { theme = target.dataset.editorTheme; draft.selectedTheme = theme; applyTheme(theme); previewAppearance(); repaint(); return; }
-    if (target.matches('[data-appearance-revert]')) { draft = normalisePreferences(saved); theme = draft.selectedTheme; applyTheme(theme); previewAppearance(); repaint(); return; }
+    if (target.matches('[data-appearance-revert]')) { draft = normalisePreferences(saved); previewAppearance(); repaint(); return; }
     if (target.matches('[data-appearance-reset-section]')) { if (section === 'labels') { draft.copyOverrides = {}; previewCopy(); } else { draft = sectionReset(draft, theme, section); previewAppearance(); } repaint(); return; }
     if (target.matches('[data-appearance-reset-theme]')) { if (!confirm('Reset this theme to its canonical appearance?')) return; draft = themeReset(draft, theme); previewAppearance(); repaint(); return; }
     if (target.dataset.copyResetSection) { draft = copySectionReset(draft, target.dataset.copyResetSection); previewCopy(); repaint(); return; }
-    if (target.matches('[data-appearance-save]')) { try { draft.selectedTheme = theme; const committed = normalisePreferences(await saveRemotePreferences(supabase, store.value.session.user.id, draft)); preferences = committed; saved = normalisePreferences(committed); draft = normalisePreferences(committed); cachePreferences(committed); previewAppearance(); toast('Appearance saved.'); repaint(); } catch (error) { toast(error.message || 'Could not save appearance.', true); } }
+    if (target.matches('[data-appearance-save]')) { try { const committed = await saveRemotePreferences(supabase, store.value.session.user.id, draft); preferences = committed; saved = normalisePreferences(committed); draft = normalisePreferences(committed); cachePreferences(committed); previewAppearance(); toast('Appearance saved.'); repaint(); } catch (error) { toast(error.message || 'Could not save appearance.', true); } }
   });
   modal.addEventListener('input', event => {
     const input = event.target; const key = input.dataset.pref; const copyKey = input.dataset.copyKey;
@@ -1376,28 +1374,46 @@ function openMenu() {
   document.querySelector('.sidebar-backdrop')?.remove();
   const wrapper = document.createElement('div'); wrapper.className = 'sidebar-backdrop';
   const closeIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
-  wrapper.innerHTML = `<aside class="sidebar-panel" aria-label="Reading Room menu"><div class="sidebar-head"><h2>Reading Room</h2><button class="icon-btn" data-side-close aria-label="Close menu">${closeIcon}</button></div>${themeSelectorMarkup(savedTheme())}<section class="sidebar-section"><button class="btn btn-primary btn-full" data-open-appearance>Customise appearance</button></section><section class="sidebar-section"><h3>Library tools</h3><div class="sidebar-actions"><button class="btn" data-side-add>Add book</button><button class="btn btn-primary" data-side-scan>Scan ISBN</button><button class="btn" data-side-refresh>Refresh library data</button></div></section><details class="sidebar-section nfc-menu-section"><summary>NFC Bookmark</summary><p>Record reading time with your bookmark.</p><button class="btn btn-full" data-side-nfc>Configure bookmark</button></details>${diagnosticsMenuMarkup(diagnostics)}<section class="sidebar-section"><div class="sidebar-actions"><button class="btn btn-danger" data-side-logout>Log out</button></div></section></aside>`;
+  wrapper.innerHTML = `<aside class="sidebar-panel" role="dialog" aria-modal="true" aria-label="Reading Room menu">
+    <div class="sidebar-head"><h2>Reading Room</h2><button type="button" class="icon-btn" data-side-close aria-label="Close menu">${closeIcon}</button></div>
+    <section class="sidebar-section"><h3>Appearance</h3><button type="button" class="btn btn-primary" data-open-appearance>Customise appearance</button></section>
+    <section class="sidebar-section"><h3>Library tools</h3><div class="sidebar-actions">
+      <button type="button" class="btn btn-primary" data-side-scan>Scan ISBN</button>
+      <button type="button" class="btn" data-side-nfc>Configure NFC bookmark</button>
+      <button type="button" class="btn" data-side-accuracy>Library Accuracy</button>
+    </div></section>
+    ${diagnosticsMenuMarkup(diagnostics)}
+    <section class="sidebar-section"><h3>Log out</h3><button type="button" class="btn btn-danger" data-side-logout>Log out</button></section>
+  </aside>`;
   document.body.append(wrapper);
+  const closeMenu = () => {
+    wrapper.remove();
+    app.querySelector('[data-menu]')?.focus({ preventScroll: true });
+  };
+  const closeButton = wrapper.querySelector('[data-side-close]');
+  closeButton.focus({ preventScroll: true });
+  wrapper.addEventListener('pointerdown', () => { delete wrapper.dataset.keyboard; });
+  wrapper.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); closeMenu(); }
+    if (event.key !== 'Tab') return;
+    wrapper.dataset.keyboard = '';
+    const lastButton = [...wrapper.querySelectorAll('button:enabled')].at(-1);
+    if ((event.shiftKey && event.target === closeButton) || (!event.shiftKey && event.target === lastButton)) {
+      event.preventDefault();
+      (event.shiftKey ? lastButton : closeButton).focus();
+    }
+  });
   if (diagnostics.isEnabled()) diagnostics.listSessions().then(sessions => {
     const slot = wrapper.querySelector('[data-diag-history]');
     if (slot) slot.innerHTML = diagnosticHistoryMarkup(sessions, diagnostics.snapshot().id);
   }).catch(() => {});
   wrapper.addEventListener('click', async event => {
-    if (event.target === wrapper || event.target.closest('[data-side-close]')) wrapper.remove();
-    else if (event.target.closest('[data-theme-choice]')) {
-      const nextTheme = applyTheme(event.target.closest('[data-theme-choice]').dataset.themeChoice); preferences.selectedTheme = nextTheme; cachePreferences(preferences); applyPreferences(preferences, nextTheme);
-      wrapper.querySelectorAll('[data-theme-choice]').forEach(option => {
-        const selected = option.dataset.themeChoice === savedTheme();
-        option.classList.toggle('active', selected);
-        option.setAttribute('aria-checked', String(selected));
-      });
-    }
-    else if (event.target.closest('[data-open-appearance]')) { wrapper.remove(); openAppearanceEditor(); }
-    else if (event.target.closest('[data-side-add]')) { wrapper.remove(); openAddBook(); }
-    else if (event.target.closest('[data-side-scan]')) { wrapper.remove(); void isbnTool('scan'); }
-    else if (event.target.closest('[data-side-refresh]')) { wrapper.remove(); refresh(); }
-    else if (event.target.closest('[data-side-nfc]')) { wrapper.remove(); await openNfcBookmarks(store.value.books); }
-    else if (event.target.closest('[data-side-logout]')) supabase.auth.signOut();
+    if (event.target === wrapper || event.target.closest('[data-side-close]')) closeMenu();
+    else if (event.target.closest('[data-open-appearance]')) { closeMenu(); openAppearanceEditor(); }
+    else if (event.target.closest('[data-side-scan]')) { closeMenu(); void isbnTool('scan'); }
+    else if (event.target.closest('[data-side-nfc]')) { closeMenu(); await openNfcBookmarks(store.value.books); }
+    else if (event.target.closest('[data-side-accuracy]')) { closeMenu(); void isbnTool('accuracy'); }
+    else if (event.target.closest('[data-side-logout]')) { closeMenu(); void supabase.auth.signOut(); }
     else if (event.target.closest('[data-diag-enable]')) {
       await diagnostics.enable(); startDiagnosticRuntime(); await diagnostics.setUserId(store.value.session?.user?.id);
       syncTestIndicator(diagnostics); wrapper.remove(); openMenu();
@@ -1466,7 +1482,7 @@ async function init() {
     diagnostics.event('auth_bootstrap_started', { same_user: true });
     try {
       const remotePreferences = await loadRemotePreferences(supabase, session.user.id);
-      if (remotePreferences) { preferences = remotePreferences; applyTheme(preferences.selectedTheme, { persist: true }); applyPreferences(preferences, preferences.selectedTheme); cachePreferences(preferences); }
+      if (remotePreferences) { preferences = remotePreferences; applyPreferences(preferences); cachePreferences(preferences); }
     } catch (error) { console.info('[Reading Room] preference sync deferred:', error?.message || error); }
     // Settle the one automatic recovery before exposing a manual Retry button.
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1529,7 +1545,7 @@ async function init() {
         try {
           const remotePreferences = await loadRemotePreferences(supabase, nextUserId);
           if (generation !== sessionGeneration) return;
-          if (remotePreferences) { preferences = remotePreferences; applyTheme(preferences.selectedTheme, { persist: true }); applyPreferences(preferences, preferences.selectedTheme); cachePreferences(preferences); }
+          if (remotePreferences) { preferences = remotePreferences; applyPreferences(preferences); cachePreferences(preferences); }
         } catch (error) { console.info('[Reading Room] preference sync deferred:', error?.message || error); }
         if (generation !== sessionGeneration) return;
         await loadSnapshot();

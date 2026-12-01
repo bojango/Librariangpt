@@ -1,4 +1,4 @@
-import { THEMES, normaliseTheme } from './theme.js';
+import { READING_ROOM_THEME } from './theme.js';
 import { UI_COPY, setCopyOverrides } from './copy.js';
 
 export const PREFERENCES_STORAGE_KEY = 'reading-room-ui-preferences-v1';
@@ -30,6 +30,9 @@ export const CANONICAL_APPEARANCE = Object.freeze({
     cardRadius: 6, controlRadius: 4, borderWidth: 1, density: 1, navHeight: 54, navIconSize: 17, navLabelSize: 8, showNavLabels: true
   })
 });
+// Retain legacy overrides in the preference record for older clients.
+const normaliseTheme = theme => theme === 'terminal' ? theme : READING_ROOM_THEME;
+
 export function canonicalAppearance(theme) { return CANONICAL_APPEARANCE[normaliseTheme(theme)]; }
 export function effectiveAppearance(preferences, theme) {
   const safe = normalisePreferences(preferences || {});
@@ -76,7 +79,7 @@ export function normalisePreferences(input = {}) {
   const rawAppearance = input.appearance_overrides || input.appearanceOverrides || {};
   const rawCopy = input.copy_overrides || input.copyOverrides || {};
   const appearanceOverrides = {};
-  for (const theme of Object.values(THEMES)) {
+  for (const theme of Object.keys(CANONICAL_APPEARANCE)) {
     const raw = { ...(rawAppearance?.[theme] || {}) };
     // The legacy scale replaced responsive sizes with a scaled 1em. Retain the
     // user's intent conservatively by mapping each 0.05 step to one pixel.
@@ -86,7 +89,7 @@ export function normalisePreferences(input = {}) {
     delete raw.headingScale;
     appearanceOverrides[theme] = validateAppearance(raw);
   }
-  return { version: 1, selectedTheme: normaliseTheme(input.selected_theme || input.selectedTheme), appearanceOverrides, copyOverrides: validateCopy(rawCopy) };
+  return { version: 1, selectedTheme: READING_ROOM_THEME, appearanceOverrides, copyOverrides: validateCopy(rawCopy) };
 }
 export function preferenceStatesEqual(left, right) {
   return JSON.stringify(normalisePreferences(left)) === JSON.stringify(normalisePreferences(right));
@@ -113,8 +116,10 @@ export function updateCopyDraft(preferences, key, value) {
 export function readCachedPreferences(storage = window.localStorage) {
   try {
     const parsed = JSON.parse(storage.getItem(PREFERENCES_STORAGE_KEY) || '{}');
-    return normalisePreferences({ ...parsed, selectedTheme: parsed.selectedTheme || storage.getItem('reading-room-theme') });
-  } catch { return normalisePreferences({ selectedTheme: storage.getItem('reading-room-theme') }); }
+    const preferences = normalisePreferences(parsed);
+    if (parsed?.selectedTheme && parsed.selectedTheme !== READING_ROOM_THEME) cachePreferences(preferences, storage);
+    return preferences;
+  } catch { return normalisePreferences({}); }
 }
 export function cachePreferences(prefs, storage = window.localStorage) { try { storage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(normalisePreferences(prefs))); } catch {} }
 function styleSet(doc, key, value) { doc.documentElement.style.setProperty(key, String(value)); }

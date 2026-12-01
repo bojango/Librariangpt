@@ -59,8 +59,8 @@ test('copy overrides are plain text, bounded, and always fall back to the regist
   setCopyOverrides({});
 });
 
-test('legacy reading-room-theme selection remains compatible', () => {
-  assert.equal(normalisePreferences({ selectedTheme: 'terminal' }).selectedTheme, 'terminal');
+test('legacy skin selection resolves to Reading Room', () => {
+  assert.equal(normalisePreferences({ selectedTheme: 'terminal' }).selectedTheme, 'reading-room');
   assert.equal(normalisePreferences({ selectedTheme: 'untrusted' }).selectedTheme, 'reading-room');
 });
 
