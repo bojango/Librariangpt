@@ -2737,3 +2737,31 @@ related-books .series-collection-link { color:inherit; font:inherit; letter-spac
 
 /* Keep edition controls in their established vertical stack at every width. */
 .metadata-accordion .book-admin-entry:has([data-cover-picker]) { flex-direction: column; align-items: stretch; }
+.isbn-dialog.modal { box-sizing:border-box; max-height:calc(100dvh - 24px); width:min(calc(100% - 24px),490px); max-width:none; margin:auto; padding:clamp(14px,4vw,24px); overflow:auto; overscroll-behavior:contain; }
+.isbn-dialog::backdrop { background:rgba(13,15,17,.68); }
+.isbn-head { display:flex; gap:10px; align-items:center; justify-content:space-between; margin-bottom:10px; }
+.isbn-head h2,.isbn-target { margin:0; }
+.isbn-dialog .btn { min-height:44px; }
+.isbn-summary { display:grid; grid-template-columns:repeat(3,1fr); gap:8px 4px; margin:10px 0 14px; font-size:.77rem; color:var(--muted); }
+.isbn-summary strong { color:var(--text); }
+.isbn-camera { position:relative; display:grid; overflow:hidden; aspect-ratio:1.95; margin:10px 0; border-radius:12px; background:#202222; }
+.isbn-camera video { width:100%; height:100%; position:absolute; inset:0; object-fit:cover; }
+.isbn-frame { position:absolute; inset:26% 5%; border:2px solid #f0eee8; border-radius:10px; box-shadow:0 0 0 220px #10161659; pointer-events:none; }
+.isbn-camera[data-state="success"] .isbn-frame { border:3px solid #9bedac; }
+.isbn-camera[data-state="warning"] .isbn-frame { border-color:#ffc077; }
+.isbn-status { min-height:2.5em; color:var(--text); font-size:.86rem; }
+.isbn-dialog [data-camera-start] { width:100%; }
+.isbn-manual { margin-top:12px; }
+.isbn-manual > div { display:flex; gap:8px; margin-top:5px; }
+.isbn-manual .input { flex:1; min-width:0; font-size:max(16px,1rem); }
+.scan-match { display:flex; gap:12px; align-items:flex-start; padding:10px 0; }
+.scan-match img { width:58px; aspect-ratio:2/3; object-fit:contain; }
+.scan-match h3 { margin:0; }
+.scan-match p,.accuracy-row p { margin:4px 0; color:var(--muted); font-size:.82rem; }
+.isbn-warning { padding-left:10px; border-left:2px solid var(--accent); font-size:.87rem; }
+.isbn-actions { display:flex; flex-wrap:wrap; gap:7px; margin:8px 0; }
+.isbn-accuracy-list { margin-top:10px; }
+.accuracy-row { border-top:1px solid var(--line); padding:10px 0; }
+.library-accuracy-link { display:flex; justify-content:flex-start; }
+@media (min-width:900px) { .library-accuracy-link { justify-content:flex-end; } }
+@media (max-width:620px) { .isbn-dialog.modal { margin:auto auto max(10px,env(safe-area-inset-bottom)); } }

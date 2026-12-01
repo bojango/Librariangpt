@@ -18,7 +18,7 @@ test('book detail maps fiction label, preserves quote newlines, and groups readi
   assert.match(html, /First paragraph\n\nSecond paragraph/);
   assert.match(html, /class="detail-actions progress-actions"/);
   assert.equal((html.match(/class="btn/g) || []).filter(x => x).length >= 5, true);
-  assert.match(html, /class="visible-metadata"[\s\S]*Pages/);
+  assert.match(html, /class="visible-metadata"[\s\S]*Reading pages/);
   assert.ok(html.indexOf('class="metadata-accordion"') > html.indexOf('class="visible-metadata"'));
   assert.doesNotMatch(html,/Series & Collections|book-collections/);
   assert.equal((html.match(/<related-books /g)||[]).length,1);

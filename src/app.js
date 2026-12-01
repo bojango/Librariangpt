@@ -40,6 +40,31 @@ import { connectServiceWorkerDiagnostics, diagnosticScrollTo, installDiagnostics
 import { diagnosticHistoryMarkup, diagnosticsMenuMarkup, openIssueMarker, syncTestIndicator } from './diagnostics/ui.js';
 import { isGoodreadsRefreshDue } from './utils/metadata.js';
 import { activateAwardLogos } from './features/accolades.js';
+
+async function isbnTool(kind, book = null) {
+  const route = location.hash;
+  const ownerId = store.value.session?.user?.id;
+  try {
+    const tools = await import(new URL('./isbn-scanner.js?v=134', import.meta.url));
+    if (route !== location.hash || ownerId !== store.value.session?.user?.id) return;
+    const root = document.querySelector('#modal-root');
+    const scan = id => {
+      const target = id ? store.value.books.find(item => item.id === id) : null;
+      if (id && !target) return toast('Refresh the library before scanning this book.', true);
+      void isbnTool('scan', target);
+    };
+    if (kind === 'accuracy') tools.openLibraryAccuracy({ root, rpc, scan,
+      openBook: bookId => navigate({ name: 'book', bookId }),
+      checkPages: bookId => {
+        const target = store.value.books.find(item => item.id === bookId);
+        if (target?.display_edition_id) openPageCount(target);
+        else navigate({ name: 'book', bookId });
+      }
+    });
+    else tools.openIsbnScanner({ root, book, rpc, invoke, toast, ownerId,
+      changed: () => window.dispatchEvent(new CustomEvent('reading-room:refresh')) });
+  } catch { toast('Scanner tools could not load. Check your connection and try again.', true); }
+}
 import { applyTheme, initialiseTheme, savedTheme, themeSelectorMarkup } from './ui/theme.js';
 import { FONT_OPTIONS, applyPreferences, cachePreferences, copySectionReset, effectiveAppearance, preferenceStatesEqual, readCachedPreferences, loadRemotePreferences, normalisePreferences, saveRemotePreferences, sectionReset, themeReset, updateAppearanceDraft, updateCopyDraft, validHex } from './ui/preferences.js';
 import { UI_COPY } from './ui/copy.js';
@@ -1073,6 +1098,7 @@ app.addEventListener('click', async event => {
   }
   if (target.closest('[data-signout]')) { supabase.auth.signOut(); return; }
   if (target.closest('[data-add-book]')) { openAddBook(); return; }
+  if (target.closest('[data-library-accuracy]')) { void isbnTool('accuracy'); return; }
   if (target.closest('[data-upnext-id]')) { openUpNextDetails(store.value.upNext.find(item => String(item.queue_id || item.id) === target.closest('[data-upnext-id]').dataset.upnextId), store.value.books); return; }
   if (target.closest('[data-manage-upnext]')) {
     queueManager = openUpNextManager(mutateUpNext);
@@ -1096,9 +1122,9 @@ app.addEventListener('click', async event => {
   else if (target.closest('[data-refresh-metadata]')) refreshMetadata(book, target.closest('[data-refresh-metadata]'));
   else if (target.closest('[data-book-admin]')) openBookAdmin(book.id);
   else if (target.closest('[data-copy-nfc-book-id]')) copyNfcBookId(book.id, { notify: toast });
-  else if (target.closest('[data-editions]')) openEditionBrowser(book.id);
+  else if (target.closest('[data-editions]')) openEditionBrowser(book.id, targetBook => isbnTool('scan', targetBook));
+  else if (target.closest('[data-book-scan]')) void isbnTool('scan', book);
   else if (target.closest('[data-copy-verify]')) handleExactCopyAction('verify', book.id);
-  else if (target.closest('[data-copy-confirm-pages]')) handleExactCopyAction('confirm-pages', book.id);
   else if (target.closest('[data-copy-photo]')) handleExactCopyAction('photo', book.id);
   else if (target.closest('[data-quote-scan]')) handleQuoteAction('scan', book);
   else if (target.closest('[data-quote-add]')) handleQuoteAction('add', book);
@@ -1310,7 +1336,7 @@ function openMenu() {
   document.querySelector('.sidebar-backdrop')?.remove();
   const wrapper = document.createElement('div'); wrapper.className = 'sidebar-backdrop';
   const closeIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
-  wrapper.innerHTML = `<aside class="sidebar-panel" aria-label="Reading Room menu"><div class="sidebar-head"><h2>Reading Room</h2><button class="icon-btn" data-side-close aria-label="Close menu">${closeIcon}</button></div>${themeSelectorMarkup(savedTheme())}<section class="sidebar-section"><button class="btn btn-primary btn-full" data-open-appearance>Customise appearance</button></section><section class="sidebar-section"><h3>Library tools</h3><div class="sidebar-actions"><button class="btn" data-side-add>Add book</button><button class="btn" data-side-refresh>Refresh library data</button></div></section><details class="sidebar-section nfc-menu-section"><summary>NFC Bookmark</summary><p>Record reading time with your bookmark.</p><button class="btn btn-full" data-side-nfc>Configure bookmark</button></details>${diagnosticsMenuMarkup(diagnostics)}<section class="sidebar-section"><div class="sidebar-actions"><button class="btn btn-danger" data-side-logout>Log out</button></div></section></aside>`;
+  wrapper.innerHTML = `<aside class="sidebar-panel" aria-label="Reading Room menu"><div class="sidebar-head"><h2>Reading Room</h2><button class="icon-btn" data-side-close aria-label="Close menu">${closeIcon}</button></div>${themeSelectorMarkup(savedTheme())}<section class="sidebar-section"><button class="btn btn-primary btn-full" data-open-appearance>Customise appearance</button></section><section class="sidebar-section"><h3>Library tools</h3><div class="sidebar-actions"><button class="btn" data-side-add>Add book</button><button class="btn btn-primary" data-side-scan>Scan ISBN</button><button class="btn" data-side-refresh>Refresh library data</button></div></section><details class="sidebar-section nfc-menu-section"><summary>NFC Bookmark</summary><p>Record reading time with your bookmark.</p><button class="btn btn-full" data-side-nfc>Configure bookmark</button></details>${diagnosticsMenuMarkup(diagnostics)}<section class="sidebar-section"><div class="sidebar-actions"><button class="btn btn-danger" data-side-logout>Log out</button></div></section></aside>`;
   document.body.append(wrapper);
   if (diagnostics.isEnabled()) diagnostics.listSessions().then(sessions => {
     const slot = wrapper.querySelector('[data-diag-history]');
@@ -1328,6 +1354,7 @@ function openMenu() {
     }
     else if (event.target.closest('[data-open-appearance]')) { wrapper.remove(); openAppearanceEditor(); }
     else if (event.target.closest('[data-side-add]')) { wrapper.remove(); openAddBook(); }
+    else if (event.target.closest('[data-side-scan]')) { wrapper.remove(); void isbnTool('scan'); }
     else if (event.target.closest('[data-side-refresh]')) { wrapper.remove(); refresh(); }
     else if (event.target.closest('[data-side-nfc]')) { wrapper.remove(); await openNfcBookmarks(store.value.books); }
     else if (event.target.closest('[data-side-logout]')) supabase.auth.signOut();
