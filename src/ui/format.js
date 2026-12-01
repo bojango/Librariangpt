@@ -98,6 +98,12 @@ export function collectionStatusLabel(book = {}) {
   return ownership || 'Not Owned';
 }
 
+export function findBookUrl(book) {
+  const url = new URL('https://openlibrary.org/search');
+  url.searchParams.set('q', [book.title, book.authors].filter(Boolean).join(' '));
+  return url.href;
+}
+
 export function bookStatusPills(book = {}) {
   const readingStatus = READING_LIFECYCLE_PILLS.has(book.overall_status) ? book.overall_status : null;
   const collectionStatus = collectionStatusLabel(book);

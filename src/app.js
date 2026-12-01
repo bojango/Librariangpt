@@ -16,7 +16,7 @@ import { libraryView } from './views/library.js';
 import { collectionsView, collectionDetailView, catalogueBookView } from './views/collections.js';
 import { thematicPathView } from './views/thematic-paths.js';
 import { buildCollections, catalogueBook, workRouteId } from './features/collections.js';
-import { addCatalogueToWishlist, addThematicBookToWishlist, changeThematicPath, loadCollectionData, readThematicPaths, saveReadingPath } from './data/collections.js';
+import { addCatalogueToWishlist, addThematicBookToWishlist, changeThematicAddition, changeThematicPath, loadCollectionData, readThematicPaths, saveReadingPath } from './data/collections.js';
 import { profileEditMarkup, profilePhotoActionsMarkup, profileView } from './views/profile.js';
 import { recommendationsView } from './views/recommendations.js';
 import { bookDetailView } from './views/book-detail.js';
@@ -24,7 +24,7 @@ import { loadingBookView } from './views/loading.js';
 import { closeModal, showModal, toast } from './ui/feedback.js';
 import { openAddBook } from './features/add-book.js';
 import { addToWishlist, confirmPause, openCollectionStatus, openCoverPicker, openDnf, openFinish, openPageCount, openProgress, openReview, openStart, refreshMetadata } from './features/reading-actions.js';
-import { openRecommendation, openUpNextDetails, openUpNextManager } from './features/home-actions.js';
+import { openUpNextDetails, openUpNextManager } from './features/home-actions.js';
 import { canQueueBook, previewQueueEdit } from './features/up-next.js';
 import { initialiseCarousel } from './features/current-reading-carousel.js';
 import { openBookAdmin } from './features/book-admin.js';
@@ -45,7 +45,7 @@ async function isbnTool(kind, book = null) {
   const route = location.hash;
   const ownerId = store.value.session?.user?.id;
   try {
-    const tools = await import(new URL('./isbn-scanner.js?v=134', import.meta.url));
+    const tools = await import(new URL('./isbn-scanner.js?v=135', import.meta.url));
     if (route !== location.hash || ownerId !== store.value.session?.user?.id) return;
     const root = document.querySelector('#modal-root');
     const scan = id => {
@@ -226,7 +226,9 @@ function cancelScrollRestore() {
 
 function currentBook(id = store.value.route.bookId) {
   if (!id) return null;
-  return store.value.detail?.book?.id === id ? store.value.detail.book : store.value.books.find(book => book.id === id);
+  const detail = store.value.detail;
+  return detail?.book && (detail.book.id === id || detail.routeBookId === id)
+    ? detail.book : store.value.books.find(book => book.id === id);
 }
 
 function saveCurrentScroll() {
@@ -411,7 +413,7 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
     paint(errorView(libraryLoadError, { retryLibrary: true }), { renderMode: mode });
     return;
   }
-  if (!store.value.books.length && !['collections','collection','journey'].includes(route.name) && !(route.name==='book'&&catalogueBook(store.value,route.bookId))) { paint(claimView(), { renderMode: mode }); diagnostics.event('route_render_complete', { route: route.name, mode, render_generation: version }); return; }
+  if (!store.value.books.length && !['collections','collection','journey','book','recommendations'].includes(route.name) && !store.value.aiRecommendations.length) { paint(claimView(), { renderMode: mode }); diagnostics.event('route_render_complete', { route: route.name, mode, render_generation: version }); return; }
 
   if (route.name==='journey') {
     if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(route.pathId)) {
@@ -431,15 +433,9 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
   }
 
   if (route.name === 'book') {
-    const libraryBook = store.value.books.find(book=>book.id===route.bookId);
-    const externalBook = !libraryBook ? catalogueBook(store.value,route.bookId) : null;
-    if(externalBook) {
-      paint(catalogueBookView(store.value,externalBook),{positionY:routeChanged?0:null,preserveScroll:preservedY,transition,renderMode:mode});
-      return;
-    }
-    const seed = currentBook(route.bookId);
-    if (!seed) { diagnostics.event('route_render_cancelled', { route: route.name, mode, render_generation: version, reason: 'missing_book' }); router.navigate({ name: 'library' }, { replace: true }); return; }
-    const paintedLoading = !detail && store.value.detail?.book?.id !== route.bookId && mode === 'navigation';
+    const shelfBook = store.value.aiRecommendations.find(book => book.id === route.bookId);
+    const seed = currentBook(route.bookId) || shelfBook || catalogueBook(store.value, route.bookId);
+    const paintedLoading = seed && !detail && store.value.detail?.routeBookId !== route.bookId && mode === 'navigation';
     if (paintedLoading) paint(loadingBookView(seed), { transition, positionY: 0, positionReason: 'book_open_top', lockScrollAnchor: true, renderMode: mode });
     try {
       const loadStarted = performance.now();
@@ -447,11 +443,19 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
       const nextDetail = detail || await loadBookDetail(route.bookId);
       diagnostics.event('book_detail_load_complete', { book_id: route.bookId, duration_ms: Math.round(performance.now() - loadStarted) });
       if (!store.isCurrent(version) || store.value.route.name !== 'book' || store.value.route.bookId !== route.bookId) { diagnostics.event('route_render_cancelled', { route: route.name, mode, render_generation: version, reason: 'stale_render' }); return; }
+      if (!nextDetail.book) {
+        store.value.detail = null;
+        const catalogue = catalogueBook(store.value, route.bookId);
+        paint(catalogue ? catalogueBookView(store.value, catalogue) : errorView('This book could not be found.'), {
+          positionY: routeChanged ? 0 : null, preserveScroll: preservedY, transition: transition && !paintedLoading, renderMode: mode
+        });
+        return;
+      }
       store.value.detail = nextDetail;
       store.value.route.returnTo = previousRoute;
       paint(bookDetailView(store.value), { preserveScroll: preservedY, positionY: !paintedLoading && routeChanged ? 0 : null, positionReason: 'book_open_top', lockScrollAnchor: !paintedLoading && routeChanged, reuseCovers: mode === 'refresh' || paintedLoading, transition: transition && !paintedLoading, renderMode: mode });
       diagnostics.event('route_render_complete', { route: route.name, mode, render_generation: version });
-      maybeEnrich(nextDetail, version);
+      if (!nextDetail.external) maybeEnrich(nextDetail, version);
     } catch (error) {
       diagnostics.event('book_detail_load_failed', { book_id: route.bookId, name: error?.name, message: error?.message });
       if (store.isCurrent(version)) paint(errorView(error.message || 'Could not load this book'), { renderMode: mode });
@@ -615,7 +619,7 @@ async function refresh({ quiet = false, scope = 'library', bookId = null } = {})
       const detail = await loadBookDetail(bookId);
       if (!sameRoute(store.value.route, routeAtStart)) { diagnostics.event('refresh_skipped', { reason: 'route_changed', scope }); return; }
       store.value.detail = detail;
-      store.value.books = store.value.books.map(book => book.id === bookId ? detail.book : book);
+      if (detail.book && !detail.external) store.value.books = store.value.books.map(book => book.id === bookId ? detail.book : book);
       if (before !== detailFingerprint(detail)) { diagnostics.event('snapshot_changed', { scope: 'book', book_id: bookId }); await renderRoute(routeAtStart, { mode: 'refresh', detail }); }
       else diagnostics.event('snapshot_unchanged', { scope: 'book', book_id: bookId });
     } else {
@@ -762,7 +766,7 @@ function navigate(route, options = {}) {
     motionController?.suspend({ expand: true });
   }
   if (route.name === 'book') {
-    previousRoute = ['home', 'library', 'wishlist', 'profile', 'collections', 'collection', 'journey'].includes(store.value.route.name) ? store.value.route.name : previousRoute;
+    previousRoute = ['home', 'library', 'wishlist', 'profile', 'recommendations', 'collections', 'collection', 'journey'].includes(store.value.route.name) ? store.value.route.name : previousRoute;
   }
   diagnostics.event('route_navigation_requested', { from: store.value.route.name, from_book_id: store.value.route.bookId || null, to: route.name, to_book_id: route.bookId || null, source: 'app_navigation' });
   router.navigate(route, { restoreY, ...options });
@@ -797,10 +801,11 @@ async function mutateJourney(button, operation) {
     if(sessionGeneration!==generation || !outcome) return;
     if(outcome.status==='busy') { toast('The reading path is being updated. Try again shortly.',true); return; }
     if(outcome.status==='stale') toast(outcome.reason==='evidence_changed'
-      ? 'The Librarian’s evidence has changed. Ask for an updated proposal or decline this one.'
+      ? 'The Librarian’s evidence has changed. Review an updated proposal when available.'
       : 'The reading path changed. Review the latest version.',true);
     if(outcome.status==='position_protected') { toast('That position belongs to a pinned, current or completed book.',true); return; }
     if(outcome.status==='dependency_blocked') { toast('The reading order has changed. Review the prerequisite before accepting.',true); return; }
+    if(outcome.status==='entry_limit') { toast('This journey has reached its limit for upcoming books.',true); return; }
     if(outcome.path) void readThematicPaths().then(async thematicPaths => {
       if(sessionGeneration!==generation || !thematicPaths || !store.value.collectionData) return;
       store.value.collectionData.thematicPaths=thematicPaths;
@@ -814,6 +819,8 @@ async function mutateJourney(button, operation) {
           (button.dataset.journeyDirection ? item.dataset.journeyDirection===button.dataset.journeyDirection
             : button.dataset.journeyPin!==undefined ? item.dataset.journeyPin!==undefined : item.dataset.journeySkip!==undefined));
         (next || rowButtons.find(item=>!item.disabled))?.focus({preventScroll:true});
+      } else if (button.dataset.journeyAddition) {
+        (app.querySelector('[data-journey-addition]') || app.querySelector('.journey-detail h1'))?.focus({preventScroll:true});
       } else app.querySelector('.journey-detail h1')?.focus({preventScroll:true});
     }
   } catch(error) {
@@ -821,6 +828,27 @@ async function mutateJourney(button, operation) {
   } finally {
     if(journeyMutation===token) journeyMutation=null;
     controls.forEach(control=>{control.disabled=false;});
+  }
+}
+
+async function wishlistRecommendation(button) {
+  const detail = store.value.detail;
+  if (!detail?.external || !detail.book || button.disabled) return;
+  button.disabled = true;
+  try {
+    const recommendationId = detail.recommendation?.recommendation_id;
+    let bookId = detail.book.id;
+    if (recommendationId) await rpc('recommendation_add_to_wishlist', { p_recommendation_id: recommendationId });
+    else bookId = (await addThematicBookToWishlist(detail.book)).book_id;
+    toast('Added to Wishlist.');
+    if (bookId && bookId !== detail.routeBookId && store.value.route.bookId === detail.routeBookId) {
+      navigate({ name: 'book', bookId }, { replace: true, preserveReturn: true });
+    }
+    await refresh({ quiet: true });
+  } catch (error) {
+    toast(error.message || 'Could not add this book to Wishlist.', true);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -881,6 +909,12 @@ app.addEventListener('click', async event => {
         void mutateJourney(journeyDecision,path=>changeThematicPath(path,action));
       });
     } else await mutateJourney(journeyDecision,path=>changeThematicPath(path,action));
+    return;
+  }
+  const journeyAddition=target.closest('[data-journey-addition]');
+  if(journeyAddition) {
+    const { journeyAddition: proposalId, journeyAdditionDecision: decision } = journeyAddition.dataset;
+    await mutateJourney(journeyAddition,path=>changeThematicAddition(path,proposalId,decision));
     return;
   }
   const journeyEntry=target.closest('[data-journey-entry]');
@@ -1026,7 +1060,12 @@ app.addEventListener('click', async event => {
   const route = target.closest('[data-route]');
   if (route) { navigate({ name: route.dataset.route, bookId: null }); return; }
   const open = target.closest('[data-open-book]');
-  if (open && !target.closest('[data-progress]')) { navigate({ name: 'book', bookId: open.dataset.openBook }); return; }
+  if (open && !target.closest('[data-progress]')) {
+    if (open.matches('a') && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
+    if (open.matches('a')) event.preventDefault();
+    navigate({ name: 'book', bookId: open.dataset.openBook });
+    return;
+  }
   if (target.closest('[data-back]')) {
     scrollTrackingSuspended = true;
     motionController?.suspend({ expand: true });
@@ -1105,7 +1144,8 @@ app.addEventListener('click', async event => {
     syncQueueControls();
     return;
   }
-  if (target.closest('[data-recommendation-id]')) { openRecommendation(store.value.aiRecommendations.find(item => item.recommendation_id === target.closest('[data-recommendation-id]').dataset.recommendationId)); return; }
+  const recommendationWishlist = target.closest('[data-recommend-wishlist]');
+  if (recommendationWishlist) { await wishlistRecommendation(recommendationWishlist); return; }
   const book = currentBook();
   if (target.closest('[data-progress]')) { openProgress(currentBook(target.closest('[data-progress]').dataset.progress)); return; }
   if (!book) return;
@@ -1144,7 +1184,7 @@ app.addEventListener('keydown', event => {
     return;
   }
   if (!['Enter', ' '].includes(event.key)) return;
-  const item = event.target.closest('[data-open-book],[data-upnext-id],[data-recommendation-id]');
+  const item = event.target.closest('[data-open-book],[data-upnext-id]');
   if (item && !event.target.closest('a,button')) { event.preventDefault(); item.click(); }
 });
 

@@ -1,5 +1,5 @@
 import { chrome } from '../ui/chrome.js';
-import { bookStatusPills, cover as baseCover, esc, estimatedWordCount, fmtDate, pagesPerDay, progressPct, progressText, readingDayCount } from '../ui/format.js';
+import { bookStatusPills, cover as baseCover, esc, estimatedWordCount, findBookUrl, fmtDate, pagesPerDay, progressPct, progressText, readingDayCount, statusPill } from '../ui/format.js';
 import { formatMetadataLanguage, formatPublicationPlace, selectGoodreadsRating } from '../utils/metadata.js';
 import { positivePageCount, recordedReadingPageCount } from '../utils/reading-pages.js';
 import { relatedBooksMarkup } from '../features/related-books.js';
@@ -25,12 +25,18 @@ function providerLogo(provider = '') {
 
 function ratingCard(rating) {
   const logo = providerLogo(rating.provider);
-  const inner = `${logo ? `<img src="${logo}" alt="${esc(rating.provider)} logo">` : '<span class="rating-fallback">★</span>'}<span class="rating-copy"><strong>${fmtRating(rating.rating_5)}<small>/5</small></strong><span>${esc(rating.provider || 'Public')} · ${rating.rating_count != null ? `${esc(fmtCount(rating.rating_count))} ratings` : 'Public score'}</span></span>`;
-  return rating.source_url ? `<a class="rating-card rating-public" href="${esc(rating.source_url)}" target="_blank" rel="noreferrer">${inner}</a>` : `<div class="rating-card rating-public">${inner}</div>`;
+  const inner = `${logo ? `<img src="${logo}" alt="${esc(rating.provider)} logo">` : '<span class="rating-fallback">★</span>'}<span class="rating-copy"><strong>${fmtRating(rating.rating_5)}<small>/5</small></strong><span>${esc(rating.provider || 'Public')} · ${rating.rating_count != null ? `${esc(fmtCount(rating.rating_count))} ratings` : 'Community rating'}</span></span>`;
+  const date = rating.fetched_at ? ` title="Retrieved ${esc(fmtDate(rating.fetched_at))}"` : '';
+  return /^https:\/\//i.test(rating.source_url) ? `<a class="rating-card rating-public" href="${esc(rating.source_url)}" target="_blank" rel="noopener noreferrer"${date}>${inner}</a>` : `<div class="rating-card rating-public"${date}>${inner}</div>`;
 }
 
 function goodreadsUnavailableCard() {
   return '<div class="rating-card rating-public rating-empty-card"><img src="./assets/goodreads.svg" alt="Goodreads logo"><span class="rating-copy"><strong>Goodreads</strong><span>Rating unavailable</span></span></div>';
+}
+
+function compatibilityCard(recommendation) {
+  const score = recommendation?.match_score_10;
+  return `<div class="rating-card rating-public compatibility-card"><span class="rating-copy"><strong>${score == null ? 'Assessment pending' : `${Number(score).toFixed(1)}<small>/10</small>`}</strong><span>Librarian compatibility</span></span></div>`;
 }
 
 function userRatingCard(book) {
@@ -106,14 +112,15 @@ function metadata(detail) {
   return `<details class="metadata-accordion"><summary><span><strong>Book & edition details</strong><small>Library record, edition controls and technical source data</small></span><span class="accordion-plus">+</span></summary><div class="metadata-list"><div class="book-admin-entry"><div><span class="book-admin-entry-label">Library record</span><strong>Edit status, reading dates and edition data</strong></div><button class="btn" type="button" data-book-admin>Edit book settings</button>${book.overall_status !== 'Currently Reading' ? `<button class="btn" type="button" data-cover-picker="${book.id}">Edit cover</button>` : ''}</div><div class="metadata-row"><span>NFC book sticker</span><strong><button class="text-action" type="button" data-copy-nfc-book-id>Copy NFC book ID</button></strong></div><div class="edition-browser-entry"><div><span>Edition catalogue</span><strong>Browse and switch between known editions</strong></div><div class="isbn-actions"><button class="btn" type="button" data-book-scan>Scan ISBN</button><button class="btn" type="button" data-editions>Browse editions</button></div></div>${exactCopy(book)}${technicalMetadataRows(book)}<div class="metadata-row"><span>Data</span><strong><button class="text-action" data-refresh-metadata>Refresh book data</button></strong></div></div></details>`;
 }
 
-function visibleMetadata(book) {
+function visibleMetadata(book, external) {
   const readingPages = recordedReadingPageCount(book);
   const editionPages = positivePageCount(book.edition_page_count);
   const row = (label, value) => `<div class="metadata-row"><span>${label}</span><strong>${value}</strong></div>`;
   const editionRow = editionPages && editionPages !== readingPages
-    ? row(book.page_count_verified ? 'Edition pages (verified)' : 'Edition pages (unverified)', editionPages.toLocaleString('en-GB'))
+    ? row(external ? 'Edition pages' : book.page_count_verified ? 'Edition pages (verified)' : 'Edition pages (unverified)', editionPages.toLocaleString('en-GB'))
     : '';
-  return `<section class="visible-metadata"><h2>Book details</h2><div class="visible-metadata-list">${row('Reading pages', readingPages?.toLocaleString('en-GB') ?? 'Not recorded')}${editionRow}${metadataRows(book)}</div></section>`;
+  const rows = `${external ? '' : row('Reading pages', readingPages?.toLocaleString('en-GB') ?? 'Not recorded')}${editionRow}${metadataRows(book)}`;
+  return rows ? `<section class="visible-metadata"><h2>Book details</h2><div class="visible-metadata-list">${rows}</div></section>` : '';
 }
 
 function readingStats(book, sessions) {
@@ -133,6 +140,7 @@ export function bookDetailView(state) {
   const book = detail.book;
   const goodreads = selectGoodreadsRating(detail.ratings);
   const recommendation = detail.recommendation;
+  const external = detail.external;
   const tags = [book.primary_genre, book.edition_format].filter(Boolean);
   const synopsis = shortSynopsis(book.synopsis || 'Synopsis not available yet.');
   const chapter = confirmedSectionLabel(book, state.chapters);
@@ -140,12 +148,40 @@ export function bookDetailView(state) {
   const classification = String(book.fiction_nonfiction || '').trim() || 'Book';
   const originalYear = Number(book.original_publication_year);
   const fictionNonfictionLabel = Number.isInteger(originalYear) && originalYear > 0 ? `${classification} • ${originalYear}` : classification;
-  const content = `<button class="back-btn" data-back><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7M8 12h9"/></svg><span>Back</span></button><section class="detail-header" data-book-id="${book.id}" data-library-detail="ready">${cover(book)}<div class="detail-copy detail-copy-v4"><p class="eyebrow">${esc(fictionNonfictionLabel)}</p><h1>${esc(book.title)}</h1><div class="hero-author">${esc(book.authors || 'Unknown author')}</div><div class="meta"><span class="status-group">${bookStatusPills(book)}</span>${tags.map(tag => `<span class="badge">${esc(tag)}</span>`).join('')}${recommendation?.match_score_10 != null ? `<span class="badge accent">Predicted fit ${Number(recommendation.match_score_10).toFixed(1)}/10</span>` : ''}</div><div class="rating-strip rating-primary-row">${goodreads ? ratingCard(goodreads) : goodreadsUnavailableCard()}${userRatingCard(book)}</div>${startReadingAction(book)}${librarianNoteMarkup(book, detail.latestReadingNote)}<section class="book-synopsis"><h2>Synopsis</h2><p><span class="synopsis-text">${esc(synopsis.short)}</span>${synopsis.truncated ? ` <button class="read-more" type="button" data-synopsis data-short="${esc(synopsis.short)}" data-full="${esc(synopsis.full)}">Read more</button>` : ''}</p></section>${awardsSection(detail.accolades)}${quotesSection(detail)}${progressSection(book, chapter)}${book.overall_status !== 'Currently Reading' ? actions(book) : ''}${review ? `<section class="review-panel"><p class="eyebrow">Your review</p><p>${esc(review)}</p><button class="text-action" type="button" data-review="${book.id}">Edit rating & review</button></section>` : ''}${readingStats(book, detail.readingTimeSessions)}${visibleMetadata(book)}${recommendation?.why_recommended ? `<section class="recommendation-panel"><p class="eyebrow">Librarian note</p><h2>Why it was recommended</h2><p>${esc(recommendation.why_recommended)}</p>${recommendation.outcome ? `<span class="badge">Prediction: ${esc(recommendation.outcome)}</span>` : ''}</section>` : ''}${metadata(detail)}${relatedBooksMarkup(book,state)}</div></section>`;
+  const availability = book.publication_state === 'forthcoming' ? 'Forthcoming'
+    : book.ownership_status === 'On Order' ? book.available_on ? `Expected ${fmtDate(book.available_on)}` : 'Arrival date unknown'
+    : ['Owned', 'Borrowed'].includes(book.ownership_status) ? 'Available to read' : external ? 'No copy recorded' : '';
+  const findCopy = `<a class="btn" href="${esc(findBookUrl(book))}" target="_blank" rel="noopener noreferrer">Find a copy ↗</a>`;
+  const acquisition = `<div class="detail-actions recommendation-actions"><button class="btn btn-primary" type="button" data-recommend-wishlist>Add to Wishlist</button>${findCopy}</div>`;
+  const synopsisSection = `<section class="book-synopsis"><h2>Synopsis</h2><p><span class="synopsis-text">${esc(synopsis.short)}</span>${synopsis.truncated ? ` <button class="read-more" type="button" data-synopsis data-short="${esc(synopsis.short)}" data-full="${esc(synopsis.full)}">Read more</button>` : ''}</p></section>`;
+  const personal = external ? '' : `${quotesSection(detail)}${progressSection(book, chapter)}${book.overall_status !== 'Currently Reading' ? actions(book) : ''}${review ? `<section class="review-panel"><p class="eyebrow">Your review</p><p>${esc(review)}</p><button class="text-action" type="button" data-review="${esc(book.id)}">Edit rating & review</button></section>` : ''}${readingStats(book, detail.readingTimeSessions)}`;
+  const content = `<button class="back-btn" data-back><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7M8 12h9"/></svg><span>${uiCopyHtml('book.back')}</span></button>
+    <section class="detail-header" data-book-id="${esc(book.id)}" data-library-detail="ready">${cover(book)}
+    <div class="detail-copy detail-copy-v4"><p class="eyebrow">${esc(fictionNonfictionLabel)}</p><h1>${esc(book.title)}</h1><div class="hero-author">${esc(book.authors || 'Unknown author')}</div>
+    <div class="meta"><span class="status-group">${external ? statusPill('Not in Library') : bookStatusPills(book)}</span>${tags.map(tag => `<span class="badge">${esc(tag)}</span>`).join('')}${availability && (external || recommendation) ? `<span class="badge">${esc(availability)}</span>` : ''}</div>
+    <div class="rating-strip rating-primary-row">${goodreads ? ratingCard(goodreads) : goodreadsUnavailableCard()}${recommendation || external ? compatibilityCard(recommendation) : ''}${external ? '' : userRatingCard(book)}</div>
+    ${external ? acquisition : `${startReadingAction(book)}${recommendation && book.ownership_status === 'Not Owned' ? `<div class="detail-actions recommendation-actions">${findCopy}</div>` : ''}${librarianNoteMarkup(book, detail.latestReadingNote)}`}
+    ${synopsisSection}${recommendationPanel(recommendation)}${journeyContext(detail)}${awardsSection(detail.accolades)}${personal}${visibleMetadata(book, external)}${external ? '' : `${metadata(detail)}${relatedBooksMarkup(book,state)}`}</div></section>`;
   const labelled = content
-    .replace('>Back<', `>${uiCopyHtml('book.back')}<`)
     .replace('>Synopsis<', `>${uiCopyHtml('book.synopsis')}<`)
-    .replace('>Your review<', `>${uiCopyHtml('book.yourReview')}<`)
-    .replace('>Librarian note<', `>${uiCopyHtml('book.librarianNote')}<`)
-    .replace('>Why it was recommended<', `>${uiCopyHtml('book.whyRecommended')}<`);
-  return chrome(labelled, state.route.returnTo || 'library', { route: 'book', title: book.title, book });
+    .replace('>Your review<', `>${uiCopyHtml('book.yourReview')}<`);
+  const active = ['home','wishlist','profile'].includes(state.route.returnTo) ? state.route.returnTo : 'library';
+  return chrome(labelled, active, { route: 'book', title: book.title, book });
+}
+
+function recommendationPanel(recommendation) {
+  if (!recommendation?.why_recommended && !recommendation?.potential_frustrations) return '';
+  return `<section class="recommendation-panel">
+    ${recommendation.why_recommended ? `<h2>Why you might like it</h2><p>${esc(recommendation.why_recommended)}</p>` : ''}
+    ${recommendation.potential_frustrations ? `<h3>Potential frustrations</h3><p>${esc(recommendation.potential_frustrations)}</p>` : ''}
+    ${recommendation.current_relevance_reason && recommendation.current_relevance_score != null ? `<h3>Why now · ${Number(recommendation.current_relevance_score).toFixed(1)}/10 relevance</h3><p>${esc(recommendation.current_relevance_reason)}</p>` : ''}
+    ${recommendation.outcome ? `<span class="badge">Prediction · ${esc(recommendation.outcome)}</span>` : ''}
+  </section>`;
+}
+
+function journeyContext(detail) {
+  const journeys = detail.journeys || [];
+  const warnings = (detail.readingOrder || []).filter(item => item.level !== 'flexible' && !item.completed && !item.overridden);
+  return `${warnings.length ? `<section class="book-journey-context"><h2>Reading order</h2>${warnings.map(item => `<aside class="journey-order-warning"><strong>${esc(item.prerequisite_title)} first · ${esc(item.level.replaceAll('_', ' '))}</strong><p>${esc(item.reason)}</p></aside>`).join('')}</section>` : ''}
+    ${journeys.length ? `<section class="book-journey-context"><h2>Reading journeys</h2><ul>${journeys.map(item => `<li><a href="#/journey/${encodeURIComponent(item.id)}">${esc(item.title)}</a><span>${item.association === 'awaiting_approval' ? 'Awaiting approval' : item.state === 'paused' ? 'Paused journey' : 'In reading order'}</span></li>`).join('')}</ul></section>` : ''}`;
 }

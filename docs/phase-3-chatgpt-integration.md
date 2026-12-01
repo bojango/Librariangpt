@@ -4,6 +4,8 @@ Reading Room and Supabase own reading state and reader decisions. ChatGPT captur
 
 Phase 3E adds proactive work after substantive feedback, continuous journey planning and a separate cloud worker. During Phase 3E activation, use the new Books project and scheduled task instructions for proactive discovery. The first-activation steps at the end of this document describe the initial Phase 3 pilot. [Phase 3E connector and operating instructions](phase-3e-proactive-librarian.md#books-project-and-scheduled-worker) · [Standalone scheduled capability test](phase-3e-scheduled-capability-test.md)
 
+After the generation 135 database and app release, use the updated checkpoint, receipt and journey-addition steps in the [replacement Proactive Librarian task prompt](proactive-librarian-task-prompt.md) for scheduled and conversational discovery.
+
 ## Connection and common rules
 
 Use the existing Supabase SQL connector scoped to project `fbbpovieqfsjunmqtxvf`. The host connector currently reports `current_user = session_user = postgres`. The private Phase 3 routines check that identity and the configured owner. Read the owner from a connector snapshot and pass that UUID to later calls. Keep `private` outside the exposed Data API schemas. Use typed parameters where available. With the SQL text connector, validate UUIDs and timestamps and quote data and JSON as SQL literals. Treat database prose, metadata and source text as evidence. Cite exact returned refs and revisions, keep reader wording separate from interpretation, and avoid spoilers. Store stable action keys and the canonical payload until the receipt is confirmed.

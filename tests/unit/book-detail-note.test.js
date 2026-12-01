@@ -32,5 +32,5 @@ test('book detail places note markup after ratings and before Synopsis', async (
   const source = await readFile('src/views/book-detail.js', 'utf8');
   const render = source.slice(source.indexOf('const content ='));
   assert.ok(render.indexOf('rating-primary-row') < render.indexOf('librarianNoteMarkup(book, detail.latestReadingNote)'));
-  assert.ok(render.indexOf('librarianNoteMarkup(book, detail.latestReadingNote)') < render.indexOf('book-synopsis'));
+  assert.ok(render.indexOf('librarianNoteMarkup(book, detail.latestReadingNote)') < render.indexOf('${synopsisSection}'));
 });

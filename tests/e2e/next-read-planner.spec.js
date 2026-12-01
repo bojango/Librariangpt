@@ -94,6 +94,13 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
         const { entries,proposal,...summary } = journey;
         return json([{...summary,pending_id:proposal?.id || null}]);
       }
+      if (name === 'read_recommendation_book') {
+        const item = recommendations.find(rec => rec.id === args.p_book_id);
+        return json(item ? {
+          book: { ...item, has_library_entry: books.some(book => book.id === item.id) },
+          recommendation: { ...item, match_score_10: item.compatibility_score, why_recommended: item.compatibility_reason }
+        } : null);
+      }
       if (name === 'change_thematic_path' && journey) {
         if (args.p_expected_revision !== journey.revision) return json({status:'stale'});
         if (args.p_action === 'accept') {
@@ -117,6 +124,8 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
       }
       if (name === 'refresh_up_next' && refreshFails) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Planner temporarily unavailable' }) });
       if (name === 'recommendation_add_to_wishlist') {
+        const item = activeRecommendations.find(rec => rec.recommendation_id === args.p_recommendation_id);
+        if (item) books.push({ ...item, overall_status: 'Wishlist', ownership_status: 'Not Owned' });
         activeRecommendations = activeRecommendations.filter(item => item.recommendation_id !== args.p_recommendation_id);
         return json('new-wishlist-entry');
       }
@@ -660,10 +669,11 @@ test('dynamic recommendations show timing and long-term fit on Home and the Reco
   await expect(first).toContainText('Current relevance 9.4/10');
   await expect(first).toContainText('It follows your current appetite');
   await first.click();
+  await expect(page).toHaveURL(/#\/book\/codex-fit$/);
   await expect(page.getByRole('heading', { name: 'Why now · 9.4/10 relevance' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Why it fits' })).toBeVisible();
-  expect(calls.some(call => /claim|publish|recommendation_/.test(call.name))).toBe(false);
-  await page.getByRole('button', { name: 'Add to wish list' }).click();
-  await expect(page.getByRole('heading', { name: 'The Codex' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Why you might like it' })).toBeVisible();
+  expect(calls.some(call => /claim|publish|recommendation_add_to_wishlist/.test(call.name))).toBe(false);
+  await page.getByRole('button', { name: 'Add to Wishlist' }).click();
+  await expect(page.getByRole('button', { name: 'Add to Wishlist' })).toHaveCount(0);
   expect(calls.find(call => call.name === 'recommendation_add_to_wishlist').args).toEqual({ p_recommendation_id: 'codex-fit' });
 });

@@ -1,7 +1,7 @@
 const interval = 180;
 
 async function detector() {
-  const fallback = async canvas => (await import(new URL('./isbn-decoder.js?v=134', import.meta.url))).decodeEan13(canvas);
+  const fallback = async canvas => (await import(new URL('./isbn-decoder.js?v=135', import.meta.url))).decodeEan13(canvas);
   try {
     const Native = globalThis.BarcodeDetector;
     if ((await Native?.getSupportedFormats())?.includes('ean_13')) {

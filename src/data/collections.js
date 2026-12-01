@@ -65,6 +65,14 @@ export async function changeThematicPath(path,action,changes={},client=supabase)
   return data;
 }
 
+export async function changeThematicAddition(path,proposalId,decision,client=supabase) {
+  const {data,error}=await client.rpc('change_thematic_addition',{
+    p_path:path.id,p_expected_revision:path.revision,p_proposal:proposalId,p_decision:decision
+  });
+  if(error) throw error;
+  return data;
+}
+
 async function insertCanonicalWishlist(bookId,userId,client,source='collection-catalogue') {
   // Keep ownership, reading status and selected edition if another action won the race.
   const {data,error}=await client.from('library_entries').upsert({user_id:userId,book_id:bookId,overall_status:'Wishlist',ownership_status:'Not Owned',source},{onConflict:'book_id',ignoreDuplicates:true}).select('book_id');
