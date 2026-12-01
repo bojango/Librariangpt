@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "esbuild src/app.js widgets/currently-reading/widget.js widgets/currently-reading/setup.js --bundle --format=esm --minify --sourcemap --outdir=dist --entry-names=[name]",
+    "build": "node scripts/build.mjs",
     "test": "node --test tests/unit/*.test.js",
     "test:e2e": "node scripts/run-e2e.mjs",
     "check": "node scripts/check-runtime.mjs"
@@ -20,6 +20,7 @@
     "@fontsource/commit-mono": "^5.3.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/space-mono": "^5.3.0",
-    "@supabase/supabase-js": "2.57.4"
+    "@supabase/supabase-js": "2.57.4",
+    "zxing-wasm": "3.1.8"
   }
 }

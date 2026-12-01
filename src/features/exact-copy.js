@@ -15,14 +15,6 @@ async function verifyCopy(book){
  }catch(e){toast(e.message||'Could not verify this copy',true);}
 }
 
-async function confirmPages(book){
- const pages=Number(book.edition_page_count);if(!Number.isSafeInteger(pages)||pages<=0)return;
- try{
-  const {error}=await supabase.rpc('set_book_page_count',{p_book_id:book.id,p_total_pages:pages,p_source:'physical copy confirmation'});if(error)throw error;
-  await clearCaches();toast(`${pages} pages confirmed for this copy.`);window.dispatchEvent(new CustomEvent('reading-room:refresh'));
- }catch(e){toast(e.message||'Could not confirm page count',true);}
-}
-
 function openPhotoSource(book){
  if(!modalRoot)return;
  modalRoot.innerHTML=`<div class="modal-backdrop copy-photo-backdrop"><section class="modal copy-photo-source" role="dialog" aria-modal="true">
@@ -102,6 +94,5 @@ async function rectifyCover(img,points,cleanup=true){
 export async function handleExactCopyAction(action, bookId) {
  const book=await fetchBook(bookId);
  if(action==='verify')return verifyCopy(book);
- if(action==='confirm-pages')return confirmPages(book);
  if(action==='photo')return openPhotoSource(book);
 }

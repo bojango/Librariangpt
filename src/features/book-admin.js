@@ -41,7 +41,7 @@ function editionFields(e){
   <label>Publication date<input name="edition_publication_date" type="date" value="${esc(dateValue(e.publication_date))}"></label>
   <label>Format<input name="edition_format" value="${esc(e.format||'')}"></label>
   <label>Binding<input name="edition_binding" value="${esc(e.binding||'')}"></label>
-  <label>Pages<input name="edition_page_count" type="number" min="1" inputmode="numeric" value="${esc(e.page_count||'')}"></label>
+  <label>Edition pages<input name="edition_page_count" type="number" min="1" inputmode="numeric" value="${esc(e.page_count||'')}"></label>
   <label>Country<input name="edition_country" value="${esc(e.country||'')}"></label>
   <label>Language<input name="edition_language" value="${esc(e.language||'')}"></label>
   <label>Condition<input name="edition_condition" value="${esc(e.condition||'')}"></label>

@@ -5,6 +5,7 @@ const toastNode = document.querySelector('#toast');
 let toastTimer = 0;
 
 export function showModal(html, className = '') {
+  modalRoot.querySelector('dialog[open]')?.close();
   modalRoot.innerHTML = `<div class="modal-backdrop ${className}"><div class="modal">${html}</div></div>`;
   activateCovers(modalRoot);
   modalRoot.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', closeModal));
@@ -12,7 +13,7 @@ export function showModal(html, className = '') {
   return modalRoot;
 }
 
-export function closeModal() { modalRoot.innerHTML = ''; }
+export function closeModal() { modalRoot.querySelector('dialog[open]')?.close(); modalRoot.innerHTML = ''; }
 
 export function toast(message, error = false) {
   toastNode.textContent = message;

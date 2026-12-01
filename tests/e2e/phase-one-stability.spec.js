@@ -115,7 +115,7 @@ test('invalid progress is blocked and a failed atomic save can be retried with t
   await details.screenshot({ path: test.info().outputPath('codex-book-details.png') });
   await page.locator('[data-progress]').first().click();
   const current = page.getByLabel('Current page', { exact: true });
-  const total = page.getByLabel('Total pages', { exact: true });
+  const total = page.getByLabel('Reading target (pages)', { exact: true });
   const save = page.getByRole('button', { name: 'Save progress', exact: true });
   await current.fill('430');
   await save.click();
@@ -201,7 +201,7 @@ test.describe('installed app shell', () => {
       online = false;
       await page.goto(`${url}?after-network-loss`);
       await expect(page.getByLabel('Email')).toBeVisible();
-      await expect(page.locator('meta[name="reading-room-generation"]')).toHaveAttribute('content', '133');
+      await expect(page.locator('meta[name="reading-room-generation"]')).toHaveAttribute('content', '134');
     } finally {
       await new Promise(resolve => proxy.close(resolve));
     }

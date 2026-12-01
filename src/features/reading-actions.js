@@ -8,7 +8,7 @@ const refresh = () => window.dispatchEvent(new CustomEvent('reading-room:refresh
 
 export function openProgress(book) {
   const recorded = recordedReadingPageCount(book);
-  const root = showModal(`<h2>Update ${esc(book.title)}</h2><p>${esc(progressText(book))}</p><form id="progress-form" class="form-stack"><div class="field"><label for="page">Current page</label><input class="input" id="page" name="page" type="number" min="0" value="${book.current_page ?? ''}" required></div><div class="field"><label for="total-pages">Total pages</label><input class="input" id="total-pages" name="total" type="number" min="1" value="${recorded ?? ''}"></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save progress</button></div></form>`);
+  const root = showModal(`<h2>Update ${esc(book.title)}</h2><p>${book.printed_position_needs_confirmation ? 'Enter the current printed page in the new edition.' : esc(progressText(book))}</p><form id="progress-form" class="form-stack"><div class="field"><label for="page">Current page</label><input class="input" id="page" name="page" type="number" min="0" value="${book.printed_position_needs_confirmation ? '' : book.current_page ?? ''}" required></div><div class="field"><label for="total-pages">Reading target (pages)</label><input class="input" id="total-pages" name="total" type="number" min="1" value="${recorded ?? ''}"></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save progress</button></div></form>`);
   const form = root.querySelector('#progress-form');
   const { page, total } = form.elements;
   const syncPageLimit = () => { page.max = total.value || (recorded ?? ''); };
@@ -31,7 +31,10 @@ export function openProgress(book) {
 }
 
 export function openStart(book) {
-  const root = showModal(`<h2>Start ${esc(book.title)}</h2><p>The start time is recorded automatically by the database.</p><form id="start-form" class="form-stack"><div class="field"><label for="total-pages">Total pages</label><input class="input" id="total-pages" name="total" type="number" min="1" value="${book.total_pages ?? ''}" placeholder="Optional if not known yet"></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Start reading</button></div></form>`);
+  const resuming = book.overall_status === 'Paused';
+  const previousTarget = recordedReadingPageCount(book);
+  const target = resuming ? previousTarget ?? book.edition_page_count : book.edition_page_count ?? previousTarget;
+  const root = showModal(`<h2>${resuming ? 'Resume' : 'Start'} ${esc(book.title)}</h2><p>Choose the printed page where you plan to finish. You can exclude back matter.</p><form id="start-form" class="form-stack"><div class="field"><label for="total-pages">Reading target (pages)</label><input class="input" id="total-pages" name="total" type="number" min="1" value="${target ?? ''}" ${resuming && previousTarget ? 'readonly' : ''} placeholder="Optional if not known yet"></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">${resuming ? 'Resume reading' : 'Start reading'}</button></div></form>`);
   root.querySelector('#start-form').addEventListener('submit', event => submitAction(event, 'start_reading', { p_book_id: book.id, p_edition_id: book.current_edition_id || book.display_edition_id || null, p_total_pages: event.currentTarget.total.value ? Number(event.currentTarget.total.value) : null }, 'Reading started.'));
 }
 
@@ -124,18 +127,24 @@ export function openReview(book) {
 }
 
 export function openPageCount(book) {
-  const root = showModal(`<h2>Edit page count</h2><form id="pages-form" class="form-stack"><div class="field"><label for="pages">Total pages</label><input class="input" id="pages" name="pages" type="number" min="1" value="${recordedReadingPageCount(book) ?? (book.page_count_verified ? book.edition_page_count ?? '' : '')}" required></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save pages</button></div></form>`);
-  root.querySelector('#pages-form').addEventListener('submit', event => submitAction(event, 'set_book_page_count', { p_book_id: book.id, p_total_pages: Number(event.currentTarget.pages.value), p_source: 'frontend' }, 'Page count updated.'));
+  const root = showModal(`<h2>Edition pages</h2><p>Use the printed page count for this edition. Your reading target is set in reading progress.</p><form id="pages-form" class="form-stack"><div class="field"><label for="pages">Edition pages</label><input class="input" id="pages" name="pages" type="number" min="1" value="${book.edition_page_count ?? ''}" required></div><label><input type="checkbox" name="physical"> I checked the printed pagination of this copy</label><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save edition pages</button></div></form>`);
+  root.querySelector('#pages-form').addEventListener('submit', event => submitAction(event, 'set_book_page_count', {
+    p_book_id: book.id, p_total_pages: Number(event.currentTarget.pages.value),
+    p_source: event.currentTarget.physical.checked ? 'physical copy confirmation' : 'frontend'
+  }, 'Edition pages saved.'));
 }
 
 export async function openCoverPicker(book) {
   const root = showModal('<h2>Edit cover</h2><p>Loading saved and available artwork…</p>');
+  const modal = root.querySelector('.modal');
   try {
-    const result = await invoke('cover-options', { book_id: book.id });
+    const result = await invoke('cover-options', { book_id: book.id }).catch(() => null);
+    if (!modal.isConnected) return;
     const candidates = result?.candidates || [];
-    root.querySelector('.modal').innerHTML = `<h2>Edit cover</h2><p>${book.ownership_status === 'Owned' ? 'Exact-edition artwork is prioritised.' : 'Reference artwork is used until you own a specific edition.'}</p><div class="cover-picker-grid">${candidates.map(candidate => `<button class="cover-option ${candidate.selected ? 'selected' : ''}" data-cover-candidate="${candidate.id}" type="button"><img src="${esc(candidate.source_url)}" alt="${esc(candidate.provider)} cover" loading="lazy"><span>${esc(candidate.provider)}${candidate.exact_edition ? ' · exact ISBN' : ''}</span></button>`).join('') || '<p>No saved artwork yet.</p>'}</div><form id="custom-cover" class="form-stack"><div class="field"><label for="cover-url">Or use an image URL</label><input class="input" id="cover-url" name="url" type="url" placeholder="https://…"></div><div class="field"><label>Upload image<input class="input" name="file" type="file" accept="image/*,.heic,.heif"></label></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save cover</button></div></form>`;
+    root.querySelector('.modal').innerHTML = `<h2>Edit cover</h2><p>${book.ownership_status === 'Owned' ? 'Exact-edition artwork is prioritised.' : 'Reference artwork is used until you own a specific edition.'}</p><div class="cover-picker-grid">${candidates.map(candidate => `<button class="cover-option ${candidate.selected ? 'selected' : ''}" data-cover-candidate="${candidate.id}" type="button"><img src="${esc(candidate.source_url)}" alt="${esc(candidate.provider)} cover" loading="lazy"><span>${esc(candidate.provider)}${candidate.exact_edition ? ' · exact ISBN' : ''}</span></button>`).join('') || '<p>No saved artwork yet.</p>'}</div><form id="custom-cover" class="form-stack"><div class="field"><label for="cover-url">Or use an image URL</label><input class="input" id="cover-url" name="url" type="url" placeholder="https://…"></div><div class="field"><label>Upload image<input class="input" name="file" type="file" accept="image/*,.heic,.heif"></label></div><div class="modal-actions"><button class="btn" type="button" data-cover-reset>Reset to Automatic Cover</button><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save cover</button></div></form>`;
     root.querySelector('[data-close]').addEventListener('click', closeModal);
     root.querySelectorAll('[data-cover-candidate]').forEach(button => button.addEventListener('click', () => selectCover(book, button.dataset.coverCandidate, button)));
+    root.querySelector('[data-cover-reset]').addEventListener('click', () => confirmAutomaticCover(book));
     root.querySelector('#custom-cover').addEventListener('submit', event => saveCustomCover(event, book));
   } catch (error) { closeModal(); toast(error.message || 'Could not load covers', true); }
 }
@@ -144,6 +153,19 @@ async function selectCover(book, candidateId, button) {
   button.disabled = true;
   try { await invoke('select-cover', { book_id: book.id, candidate_id: candidateId, lock: true }); closeModal(); toast('Cover saved.'); refresh(); }
   catch (error) { toast(error.message || 'Could not save cover', true); button.disabled = false; }
+}
+
+function confirmAutomaticCover(book) {
+  const root = showModal('<h2>Reset to Automatic Cover?</h2><p>Reading Room will choose available catalogue artwork. You can select your saved cover again from the cover picker.</p><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="button" data-confirm-cover-reset>Reset cover</button></div>');
+  root.querySelector('[data-confirm-cover-reset]').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await rpc('reset_automatic_cover', { p_book_id: book.id });
+      closeModal(); toast('Automatic cover selection restored.'); refresh();
+      void invoke('book-background-enrich', { book_id: book.id, force: true }).then(refresh).catch(() => {});
+    } catch (error) { button.disabled = false; toast(error.message || 'Could not reset the cover', true); }
+  });
 }
 
 async function saveCustomCover(event, book) {
