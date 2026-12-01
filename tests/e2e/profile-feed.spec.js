@@ -124,7 +124,7 @@ test('inline identity save/cancel, avatar replacement and menu NFC relocation', 
   await expect(page.locator('.activity-meta strong').first()).toHaveText('@new-reader');await expect(page.locator('.feed-prose').first()).toContainText('@new-reader');
   await page.locator('[data-avatar-menu]').click();await page.locator('[data-avatar-change]').click();await page.locator('[data-avatar-input]').setInputFiles({name:'avatar.png',mimeType:'image/png',buffer:readFileSync('icons/icon-192.png')});await expect(page.locator('#toast')).toHaveText('Profile photo updated.');expect(mock.uploads).toBe(1);
   for(const tab of ['Feed','Stats','Taste Details','History']) {await page.getByRole('tab',{name:tab,exact:true}).click();await expect(page.locator('.profile-page')).not.toContainText('NFC Bookmark');}
-  await page.locator('[data-menu]').click();await page.locator('.nfc-menu-section summary').click();await page.locator('[data-side-nfc]').click();await expect(page.getByRole('heading',{name:'NFC Bookmark',exact:true})).toBeVisible();expect(mock.errors).toEqual([]);
+  await page.locator('[data-menu]').click();await page.locator('[data-side-nfc]').click();await expect(page.getByRole('heading',{name:'NFC Bookmark',exact:true})).toBeVisible();expect(mock.errors).toEqual([]);
 });
 
 test('quotes saved and edited through existing controls appear once with exact text', async ({page}) => {
@@ -135,13 +135,13 @@ test('quotes saved and edited through existing controls appear once with exact t
   await page.locator('[data-back]').click();await page.locator('.feed-filters [data-feed-filter="quotes"]').click();await expect(page.locator('.activity-card')).toHaveCount(1);await expect(page.locator('.feed-quotation')).toHaveText(text+'\nEdited');await expect(page.locator('.activity-book')).toContainText('p. 12–14 · Chapter Three');await expect(page.locator('.activity-card em')).toHaveCount(0);expect(mock.errors).toEqual([]);
 });
 
-test('feed failure is independent of profile, supports retry and terminal skin', async ({page},info) => {
+test('feed failure is independent of profile, supports retry after a legacy skin preference', async ({page},info) => {
   const mock=await isolatedProfile(page,{feedError:true,theme:'terminal'});
   await expect(page.locator('[data-feed-retry]')).toBeVisible();await expect(page.locator('[data-identity-edit]')).toBeVisible();
   await page.getByRole('tab',{name:'Stats',exact:true}).click();await expect(page.locator('.profile-stat-record')).toBeVisible();await page.getByRole('tab',{name:'Feed',exact:true}).click();
   await expect(page.locator('[data-feed-retry]')).toBeVisible();mock.recover();await page.locator('[data-feed-retry]').click();await expect(page.locator('.activity-card')).toHaveCount(20);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>document.documentElement.clientWidth)).toBe(false);
-  await page.screenshot({path:info.outputPath('profile-terminal.png')});expect(mock.errors).toEqual([]);
+  await page.screenshot({path:info.outputPath('profile-retry.png')});expect(mock.errors).toEqual([]);
 });
 
 test('new external activity refreshes, long multiline passages expand and long usernames wrap', async ({page}) => {
@@ -155,7 +155,7 @@ test('new external activity refreshes, long multiline passages expand and long u
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>document.documentElement.clientWidth)).toBe(false);
 });
 
-for (const theme of ['reading-room','terminal']) test(`profile polish aligns at iPhone widths in ${theme}`, async ({page},info) => {
+for (const theme of ['reading-room','terminal']) test(`profile polish aligns at iPhone widths with ${theme} stored`, async ({page},info) => {
   const mock=await isolatedProfile(page,{theme});
   const supportingBook=mock.signals[0].taste_evidence[0].book;
   mock.signals[0].taste_evidence=['Hard Science Fiction / Techno-thriller','Science Fiction','Adventure Thriller','Travel / Nature','Historical Mystery'].map((genre,i)=>({book_id:`genre-${i}`,relation:'supports',book:{...supportingBook,id:`genre-${i}`,primary_genre:genre}}));
@@ -237,7 +237,7 @@ test('Sessions filter, duration, exact timestamp and book links work; filter row
   expect(mock.errors).toEqual([]);
 });
 
-for(const theme of ['reading-room','terminal']) test(`library name edit persists and record-column tabs stay plain in ${theme}`,async({page},info)=>{
+for(const theme of ['reading-room','terminal']) test(`library name edit persists and record-column tabs stay plain with ${theme} stored`,async({page},info)=>{
   const mock=await isolatedProfile(page,{theme});
   await expect(page.locator('[data-library-name-edit]')).toHaveText('Alder Creek Library');
   await page.locator('[data-library-name-edit]').click();await expect(page.getByLabel('Library name',{exact:true})).toBeFocused();

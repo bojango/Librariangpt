@@ -1,4 +1,4 @@
-const GENERATION = '135';
+const GENERATION = '136';
 const SHELL = `reading-room-shell-v${GENERATION}`;
 const COVERS = 'reading-room-covers-v4';
 const AWARD_LOGOS = 'reading-room-award-logos-v1';

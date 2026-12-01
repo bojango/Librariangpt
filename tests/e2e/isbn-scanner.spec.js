@@ -109,7 +109,8 @@ test('camera decodes EAN-13 locally and keeps a continuous session across an int
   const assets = [];
   page.on('request', request => { if (/isbn-(?:scanner|decoder)|zxing_reader/.test(request.url())) assets.push(request.url()); });
   await page.goto('/#/library');
-  await expect(page.getByRole('button', { name: 'Library Accuracy' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add book' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Library Accuracy' })).toHaveCount(0);
   expect(assets).toEqual([]);
   const dialog = await menuScanner(page);
   await expect(dialog).toBeVisible();
@@ -220,6 +221,7 @@ test('Library Accuracy filters and resolves gaps through the scanner and edition
     { book_id: 'book-2', title: 'Next Main Read', isbn: catalogue, confirmed: true, edition_pages: 200, edition_pages_verified: true, reviewed_mapping: true }
   ]));
   await page.goto('/#/library');
+  await page.getByRole('button', { name: 'Open menu' }).click();
   await page.getByRole('button', { name: 'Library Accuracy' }).click();
   const accuracy = page.getByRole('dialog', { name: 'Library Accuracy' });
   await expect(accuracy).toContainText('Reviewed mapping');
@@ -230,6 +232,7 @@ test('Library Accuracy filters and resolves gaps through the scanner and edition
   await accuracy.getByRole('button', { name: 'Check edition pages' }).click();
   await expect(page.getByLabel('Edition pages', { exact: true })).toHaveValue('336');
   await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Open menu' }).click();
   await page.getByRole('button', { name: 'Library Accuracy' }).click();
   await accuracy.getByRole('button', { name: 'Scan ISBN', exact: true }).click();
   const scanner = page.getByRole('dialog', { name: 'Scan ISBN' });

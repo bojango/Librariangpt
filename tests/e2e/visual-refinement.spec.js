@@ -90,7 +90,7 @@ test('keyboard viewport and short landscape use normal scrolling for the submit 
 
 test('simulated safe-area and a larger navigation dock leave the submit action clear', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await mockApp(page, { theme: 'terminal', appearance: { navHeight: 72 } });
+  await mockApp(page, { appearance: { navHeight: 72 } });
   await page.goto(`/#/reading-session/${sessionId}/finish`);
   await expect(page.getByRole('button', { name: 'Save session', exact: true })).toBeVisible();
   await page.addStyleTag({ content: ':root { --safe-top: 47px; --safe-bottom: 34px; }' });

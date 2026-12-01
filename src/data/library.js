@@ -1,5 +1,5 @@
 import { supabase } from './supabase.js';
-import { loadCollectionData } from './collections.js';
+import { loadCollectionData, readThematicPaths } from './collections.js';
 import { dedupeResults, exactIsbnMatch, isValidIsbn } from '../utils/text.js';
 
 const requests = new Map();
@@ -164,17 +164,66 @@ export async function updateReaderProfile(values, client = supabase) {
   return data;
 }
 
-export function loadBookDetail(bookId) {
+function journeyAnchor(entries, book) {
+  return entries.find(({ book: entry }) => entry && (
+    (book.book_id && entry.book_id === book.book_id) ||
+    (book.work_key && entry.work_key === book.work_key) ||
+    (book.identity && JSON.stringify(entry.identity) === JSON.stringify(book.identity))
+  ));
+}
+
+function upcomingJourneyBooks(entries, anchor) {
+  if (!anchor) return [];
+  return entries
+    .filter(entry => entry.position > anchor.position && entry.selection !== 'skipped' &&
+      entry.book && !entry.book.completed && entry.book.reading_state !== 'stopped')
+    .sort((a, b) => a.position - b.position)
+    .map(entry => entry.book);
+}
+
+async function bookJourneys(context, bookId, paths) {
+  const book = context?.book || (bookId.startsWith('catalogue:')
+    ? { work_key: bookId.slice('catalogue:'.length) } : { book_id: bookId });
+  return Promise.all((context?.journeys || []).map(async membership => {
+    const summary = paths.find(path => path.id === membership.id);
+    const progress = summary?.progress;
+    if (progress && (membership.association === 'awaiting_approval' || progress.read === progress.total)) {
+      return { ...membership, progress };
+    }
+    const timeline = summary?.timeline?.entries;
+    // Home groups entries by reading state and limits their count. Reuse it only
+    // when the anchor and every unread book are present.
+    if (timeline && progress && timeline.filter(entry => entry.book && !entry.book.completed).length === progress.total - progress.read) {
+      const anchor = journeyAnchor(timeline, book);
+      if (anchor && (book.completed == null || book.completed === anchor.book.completed)) {
+        return { ...membership, progress, upcoming: upcomingJourneyBooks(timeline, anchor) };
+      }
+    }
+    const path = await readThematicPaths(membership.id).catch(error => {
+      console.info('[Reading Room] journey details unavailable:', error?.message || error);
+      return null;
+    });
+    const entries = path?.entries || [];
+    return {
+      ...membership,
+      progress: path?.progress || progress,
+      upcoming: membership.association === 'awaiting_approval' ? [] : upcomingJourneyBooks(entries, journeyAnchor(entries, book))
+    };
+  }));
+}
+
+export function loadBookDetail(bookId, paths = []) {
   return dedupe(`book:${bookId}`, async () => {
     const workKey = bookId.startsWith('catalogue:') ? bookId.slice('catalogue:'.length) : null;
     const supplemental = optional(supabase.rpc('read_recommendation_book', workKey
       ? { p_work_key: workKey } : { p_book_id: bookId }, { get: true }), null);
+    const journeys = supplemental.then(context => bookJourneys(context, bookId, paths || []));
     if (workKey !== null) {
       const context = await supplemental;
       return {
         book: context?.book ? { ...context.book, id: context.book.id || bookId } : null,
         ratings: context?.goodreads ? [context.goodreads] : [], recommendation: context?.recommendation,
-        journeys: context?.journeys, readingOrder: context?.reading_order, routeBookId: bookId,
+        journeys: await journeys, readingOrder: context?.reading_order, routeBookId: bookId,
         external: !context?.book?.has_library_entry
       };
     }
@@ -196,7 +245,7 @@ export function loadBookDetail(bookId) {
     return {
       book: volume && { ...volume, available_on: availability }, ratings, recommendation: context?.recommendation || recommendation,
       quotes, editions, enrichment, refreshState, latestReadingNote, accolades, readingTimeSessions,
-      journeys: context?.journeys, readingOrder: context?.reading_order, routeBookId: bookId, external: !libraryBook
+      journeys: await journeys, readingOrder: context?.reading_order, routeBookId: bookId, external: !libraryBook
     };
   });
 }

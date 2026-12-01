@@ -12,10 +12,10 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
     key: `sb-${project}-auth-token`, value: { access_token: token, refresh_token: 'fixture', expires_at: Math.floor(Date.now() / 1000) + 3600, user }
   });
   await page.addInitScript(value => {
-    localStorage.setItem('reading-room-theme', value);
-    if (value === 'terminal') {
+    localStorage.setItem('reading-room-theme', 'reading-room');
+    if (value === 'dark') {
       const appearance = { bg: '#151619', surface: '#1c1e22', surfaceAlt: '#30343b', text: '#f1eee5', muted: '#d3d1cd', border: '#777a81' };
-      localStorage.setItem('reading-room-ui-preferences-v1', JSON.stringify({ selectedTheme: value, appearanceOverrides: { [value]: appearance } }));
+      localStorage.setItem('reading-room-ui-preferences-v1', JSON.stringify({ selectedTheme: 'reading-room', appearanceOverrides: { 'reading-room': appearance } }));
     }
   }, theme);
   const books = Array.from({ length: 10 }, (_, i) => ({
@@ -169,7 +169,7 @@ async function plannerApp(page, { refreshFails = false, theme = 'reading-room', 
   return { calls, books, hold, fail: () => { failNextEdit = true; } };
 }
 
-for (const theme of ['reading-room','terminal']) {
+for (const theme of ['reading-room','dark']) {
   test(`Phase 3E journey timeline and detail in ${theme}`, async ({ page }, testInfo) => {
     const evidence = 'output/phase3e-covers';
     const id = '40000000-0000-0000-0000-000000000001';
@@ -233,7 +233,7 @@ for (const theme of ['reading-room','terminal']) {
     await expect(home.getByText('Goodreads',{exact:false})).toHaveCount(0);
     await expect(home.getByText('Your rating 4.5/5')).toHaveCount(1);
     await expect(home.getByRole('button',{name:/Scroll to/})).toHaveCount(0);
-    await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme','reading-room');
     expect(await timeline.evaluate(node=>node.scrollWidth>node.clientWidth)).toBe(true);
     const start = await timeline.evaluate(node=>{
       const focal = node.querySelector('[data-timeline-focal]');
@@ -396,7 +396,7 @@ test('thematic journey reviews additions and uses explicit Library and Up Next a
       entry(10,'Tyrannosaur Canyon','Douglas Preston','Fiction','upcoming','Owned - Unread','Owned','A field discovery broadens the journey into palaeontology.')
     ]}
   };
-  const theme = testInfo.project.name === 'iphone' ? 'terminal' : 'reading-room';
+  const theme = testInfo.project.name === 'iphone' ? 'dark' : 'reading-room';
   const {calls} = await plannerApp(page,{journey,theme});
   await expect(page.locator('.home-journey-link')).toHaveCount(1);
   await page.getByRole('link',{name:title}).click();
@@ -408,7 +408,7 @@ test('thematic journey reviews additions and uses explicit Library and Up Next a
   await expect(books.filter({hasText:'The Codex'})).toContainText('Currently reading');
   await expect(books.filter({hasText:'The Lost City of Z'})).toContainText('David Grann · Nonfiction');
   await expect(books.filter({hasText:'Riptide'})).toContainText('Arrival date unknown');
-  if (theme === 'terminal') {
+  if (theme === 'dark') {
     await expect(page.getByRole('heading',{name:title,level:1})).toHaveCSS('color','rgb(241, 238, 229)');
     await expect(page.getByRole('button',{name:'Add Riptide to Up Next'})).toHaveCSS('color','rgb(241, 238, 229)');
   } else {
@@ -552,7 +552,7 @@ test('a slow edit rolls back on failure and ignores a stale snapshot during the 
   await expect(page.locator('.upnext-card').first()).toHaveAttribute('data-upnext-id', 'queue-2');
 });
 
-for (const theme of ['reading-room', 'terminal']) {
+for (const theme of ['reading-room', 'dark']) {
   test(`${theme} book action promotes once per request and updates Home immediately`, async ({ page }, testInfo) => {
     const { calls, books, hold } = await plannerApp(page, { theme });
     const book = books[1];
@@ -575,10 +575,6 @@ for (const theme of ['reading-room', 'terminal']) {
     expect(geometry.first.font).toBe(geometry.second.font);
     expect(geometry.first.radius).toBe(geometry.second.radius);
     expect(geometry.first.background).not.toBe(geometry.second.background);
-    if (theme === 'terminal') {
-      expect(geometry.second.background).toBe('rgb(48, 52, 59)');
-      expect(geometry.second.foreground).toBe('rgb(241, 238, 229)');
-    }
     await expect(start).toBeEnabled();
     const release = hold('edit');
     await add.click();

@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {fixture} from '../helpers/collection-app.js';
-for(const theme of ['reading-room','terminal'])test(`assessments, full synopsis, pending and negative reasoning in ${theme}`,async({page},info)=>{
+for(const theme of ['reading-room','terminal'])test(`assessments, full synopsis, pending and negative reasoning with ${theme} stored`,async({page},info)=>{
  const key='crichton:the-lost-world';
  const negative={work_key:key,verdict:'not_recommended',appeal:'Field investigation and an isolated expedition could appeal to your discovery preference.',frustrations:'Creature violence may conflict with your strong aversion to gore.',reasoning:'The investigation has appeal, but the documented violent threat makes this a weaker personal fit.',continuity:'A sequel; continuity value is separate from enjoyment.',confidence:'Medium',assessed_at:'2026-10-26T12:00:00Z',taste_version:'profile-version',evidence:[{source_url:'https://publisher.example/book',detail:'Source-backed expedition premise.'}]};
  const synopsis='A verified factual synopsis with the complete available description. '.repeat(25);

@@ -86,8 +86,8 @@ test('NFC finish return retains persistent collection control and menu configura
   expect(statusWrites).toEqual([{ p_book_id: 'book-1', p_status: 'Currently Reading', p_ownership: 'On Order', p_priority: null, p_source: 'frontend' }]);
   await expect(page.locator('.detail-header .status-currently-reading')).toBeVisible();
   await page.goto('/#/profile');
-  await page.locator('[data-menu]').click(); await page.locator('.nfc-menu-section summary').click();
-  await page.getByRole('button', { name: 'Configure bookmark' }).click();
+  await page.locator('[data-menu]').click();
+  await page.getByRole('button', { name: 'Configure NFC bookmark' }).click();
   await expect(page.getByRole('button', { name: 'Create bookmark & token' })).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Book' })).toHaveValue('');
 });
@@ -173,8 +173,8 @@ test('unavailable session cannot display page entry', async ({ page }) => {
 test('menu NFC settings generate token once, store only SHA-256, rotate and toggle without exposing stored secret', async ({ page }) => {
   const { bookmarkWrites } = await mockApp(page);
   await page.goto('/#/profile');
-  await page.locator('[data-menu]').click(); await page.locator('.nfc-menu-section summary').click();
-  await page.getByRole('button', { name: 'Configure bookmark' }).click();
+  await page.locator('[data-menu]').click();
+  await page.getByRole('button', { name: 'Configure NFC bookmark' }).click();
   await page.getByRole('button', { name: 'Create bookmark & token' }).click();
   const tokenBox = page.getByRole('textbox', { name: 'New bookmark token' });
   await expect(tokenBox).toBeVisible(); const first = await tokenBox.inputValue();
@@ -183,8 +183,8 @@ test('menu NFC settings generate token once, store only SHA-256, rotate and togg
   expect(JSON.stringify(bookmarkWrites)).not.toContain(first);
   expect(await page.evaluate(value => JSON.stringify(localStorage).includes(value), first)).toBe(false);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.locator('[data-menu]').click(); await page.locator('.nfc-menu-section summary').click();
-  await page.getByRole('button', { name: 'Configure bookmark' }).click();
+  await page.locator('[data-menu]').click();
+  await page.getByRole('button', { name: 'Configure NFC bookmark' }).click();
   await expect(tokenBox).toHaveCount(0); await expect(page.getByText(/Token configured/)).toBeVisible();
   await page.getByRole('checkbox', { name: 'Enabled' }).uncheck();
   await page.getByRole('button', { name: 'Save settings' }).click();
