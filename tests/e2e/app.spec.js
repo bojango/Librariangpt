@@ -515,8 +515,9 @@ test('delayed cover starts from initial markup over an invariant fallback box', 
   const before = await cover.boundingBox();
   await expect(cover.locator('.cover-fallback')).toBeVisible();
   await expect(cover.locator('img')).toHaveAttribute('src', '/delayed-cover.svg');
-  await expect(cover.locator('img')).toHaveAttribute('loading', 'eager');
-  await expect(cover.locator('img')).toHaveAttribute('fetchpriority', 'high');
+  await expect(cover.locator('img')).toHaveAttribute('loading', 'lazy');
+  await expect(cover.locator('img')).toHaveAttribute('fetchpriority', 'auto');
+  await expect(page.locator('[data-current-card="current-2"] .cover-image')).toHaveAttribute('fetchpriority', 'high');
   expect(await cover.locator('img').evaluate(image => getComputedStyle(image).opacity)).toBe('1');
   release();
   await expect(cover).toHaveClass(/cover-loaded/);

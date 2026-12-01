@@ -58,6 +58,7 @@ test('completed history loads every page with a deterministic final tie-breaker'
 test('library optional dataset handling preserves successful raw session arrays', async () => {
   const source = await readFile(new URL('../../src/data/library.js', import.meta.url), 'utf8');
   assert.match(source, /if \(Array\.isArray\(result\)\) return result/);
-  assert.match(source, /optional\(loadReadingTimeSessions\(\), null\)/);
+  const app = await readFile(new URL('../../src/app.js', import.meta.url), 'utf8');
+  assert.match(app, /tab === 'stats' && load\('time', loadReadingTimeSessions/);
   assert.match(source, /optional\(loadReadingTimeSessions\(\{ bookId \}\), null\)/);
 });

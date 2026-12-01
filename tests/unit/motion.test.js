@@ -160,8 +160,8 @@ test('standalone book swipe waits for settling before back navigation and cancel
 test('book detail hydration does not replay a route entrance', async () => {
   const app = await readFile(new URL('../../src/app.js', import.meta.url), 'utf8');
   assert.doesNotMatch(app, /markRouteExit|route-leave-overlay|detailResolve/);
-  assert.match(app, /transition: transition && !paintedLoading/);
-  assert.match(app, /lockScrollAnchor: true/);
+  assert.match(app, /transition: transition && !painted/);
+  assert.match(app, /lockScrollAnchor: !painted && routeChanged/);
   assert.match(app, /route-scroll-lock/);
 });
 

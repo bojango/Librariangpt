@@ -52,5 +52,7 @@ test('chapter view exposes map existence without changing page-range matching', 
 test('optional note dataset is isolated from the required library query', async () => {
   const source = await readFile('src/data/library.js', 'utf8');
   assert.match(source, /optional\(supabase\.from\('v_latest_reading_card_notes'\)/);
-  assert.match(source, /books: unwrap\(books\)/);
+  const library = source.slice(source.indexOf('export async function loadLibraryBooks'), source.indexOf('export async function loadLibraryBookSummary'));
+  assert.match(library, /unwrap\(await supabase\.from\('v_library'\)/);
+  assert.doesNotMatch(library, /reading_card_notes/);
 });

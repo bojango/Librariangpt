@@ -17,6 +17,7 @@ test('book sticker cold root consumes once, loads normal book detail and does no
 test('warm Home coalesces focus and visibility into one book destination retrieval', async ({ page }) => {
   const mock = await mockApp(page);
   await page.goto('/#/profile');
+  await expect(page.locator('#app')).toHaveAttribute('data-route-view','profile');
   await page.evaluate(() => { location.hash = '#/home'; });
   await expect(page.locator('#app')).toHaveAttribute('data-route-view','home');
   mock.setBook('book-2');
@@ -321,6 +322,7 @@ for (const state of ['submitted','skipped']) test(`${state} finish is read-only`
 test('no unresolved NFC state opens normal Home', async ({ page }) => {
   const { lifecycleQueries } = await mockApp(page); await page.goto('/');
   await expect(page).toHaveURL(/#\/home$/);
+  await expect(page.getByRole('heading', { name: 'NFC Test Book' })).toBeVisible();
   await expect(page.locator('[data-session-timer]')).toHaveCount(0);
-  expect(lifecycleQueries.length).toBe(1);
+  await expect.poll(() => lifecycleQueries.length).toBe(1);
 });

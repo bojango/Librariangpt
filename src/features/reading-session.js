@@ -23,19 +23,24 @@ export function sessionStats(session, input) {
 export function createNfcLifecycleCheck({ load, allowed, identity, navigate, onError, now = Date.now }) {
   let inFlight = null;
   let lastCheck = -Infinity;
+  let lastIdentity = null;
   return async ({ force = false } = {}) => {
     if (!allowed()) return;
-    if (inFlight) return inFlight;
-    if (!force && now() - lastCheck < 750) return;
     const user = identity();
-    inFlight = (async () => {
+    if (inFlight?.user === user) return inFlight.pending;
+    if (!force && lastIdentity === user && now() - lastCheck < 750) return;
+    const flight = { user, pending: null };
+    inFlight = flight;
+    flight.pending = (async () => {
       try {
         const route = await load();
         if (route && allowed() && identity() === user) navigate(route);
       } catch (error) { onError?.(error); }
-      finally { lastCheck = now(); inFlight = null; }
+      finally {
+        if (inFlight === flight) { lastCheck = now(); lastIdentity = user; inFlight = null; }
+      }
     })();
-    return inFlight;
+    return flight.pending;
   };
 }
 

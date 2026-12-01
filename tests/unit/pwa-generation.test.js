@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 
-test('generation 136 document, worker and built app stay on the same generation', async () => {
+test('generation 137 document, worker and built app stay on the same generation', async () => {
   const [html, worker, built] = await Promise.all([
     readFile('index.html', 'utf8'),
     readFile('sw.js', 'utf8'),
     readFile('dist/app.js', 'utf8')
   ]);
-  assert.match(html, /reading-room-generation" content="136"/);
-  assert.match(html, /dist\/app\.js\?v=136/);
-  assert.match(worker, /const GENERATION = '136'/);
+  assert.match(html, /reading-room-generation" content="137"/);
+  assert.match(html, /dist\/app\.js\?v=137/);
+  assert.match(worker, /const GENERATION = '137'/);
   assert.match(worker, /reading-room-shell-v\$\{GENERATION\}/);
   assert.match(worker, /jetbrains-mono-regular\.ttf/);
   assert.match(worker, /jetbrains-mono-semibold\.ttf/);
@@ -36,7 +36,7 @@ test('worker bypasses signed avatars and API responses and preserves offline cov
     URL, Response,
     fetch: async () => { throw new Error('Offline'); },
     caches: {
-      keys: async () => ['reading-room-covers-v3', 'reading-room-covers-v4', 'reading-room-shell-v135', 'reading-room-shell-v136'],
+      keys: async () => ['reading-room-covers-v3', 'reading-room-covers-v4', 'reading-room-shell-v135', 'reading-room-shell-v137'],
       delete: async key => { deleted.push(key); },
       open: async () => ({ match: async request => request.url === cover ? cachedCover : undefined })
     },
@@ -66,7 +66,7 @@ test('worker bypasses signed avatars and API responses and preserves offline cov
   assert.equal(request(`${origin}/rest/v1/v_library`, '').response, undefined);
   const hit = request(cover, 'image');
   assert.equal(await hit.response, cachedCover);
-  await hit.background; // A failed revalidation is consumed by the worker.
+  assert.equal(hit.background, undefined);
   assert.equal((await request(cover + '?missing', 'image').response).status, 504);
 });
 

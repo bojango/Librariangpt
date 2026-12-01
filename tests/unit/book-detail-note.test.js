@@ -24,7 +24,7 @@ test('book-note CSS has no line clamp, ellipsis, or hidden overflow', async () =
 test('book detail loader requests only the latest note for the selected book', async () => {
   const source = await readFile('src/data/library.js', 'utf8');
   assert.match(source, /v_latest_reading_card_notes[\s\S]*?\.eq\('book_id', bookId\)\.maybeSingle\(\)/);
-  const snapshot = source.slice(source.indexOf('export function loadLibrarySnapshot'), source.indexOf('export function loadBookDetail'));
+  const snapshot = source.slice(source.indexOf('export async function loadLibraryBooks'), source.indexOf('export function loadBookDetail'));
   assert.doesNotMatch(snapshot, /reading_card_notes|readingCardNotes/);
 });
 
@@ -32,5 +32,5 @@ test('book detail places note markup after ratings and before Synopsis', async (
   const source = await readFile('src/views/book-detail.js', 'utf8');
   const render = source.slice(source.indexOf('const content ='));
   assert.ok(render.indexOf('rating-primary-row') < render.indexOf('librarianNoteMarkup(book, detail.latestReadingNote)'));
-  assert.ok(render.indexOf('librarianNoteMarkup(book, detail.latestReadingNote)') < render.indexOf('${synopsisSection}'));
+  assert.ok(render.indexOf('librarianNoteMarkup(book, detail.latestReadingNote)') < render.indexOf('synopsisSection'));
 });

@@ -12,28 +12,45 @@ async function rows(client,table,columns='*') {
   }
 }
 
-async function loadCatalogue(client) {
+async function loadCatalogueCore(client) {
+  const [books,series,bookSeries] = await Promise.all([
+    rows(client,'books','id,title,original_publication_year,cover_url_preferred,book_authors(author_order,authors(name))'),
+    rows(client,'series','id,name,notes'),rows(client,'book_series','book_id,series_id,series_order')
+  ]);
+  return {books:books.map(book=>({...book,authors:(book.book_authors || []).sort((a,b)=>(a.author_order??0)-(b.author_order??0)).map(a=>a.authors?.name).filter(Boolean).join(', ')})),series,bookSeries};
+}
+
+let seriesIndex;
+export function loadSeriesCatalogue(owner, client = supabase) {
+  if (seriesIndex?.owner === owner && Date.now() - seriesIndex.started < 60_000) return seriesIndex.data;
+  const pending = Promise.all([
+    loadCatalogueCore(client),
+    rows(client, 'collections').catch(() => [])
+  ]).then(([base, collections]) => ({ ...base, officialSeries: collections }));
+  seriesIndex = { owner, started: Date.now(), data: pending };
+  return pending;
+}
+export function clearSeriesCatalogue() { seriesIndex = null; }
+
+export async function loadCatalogue(client = supabase) {
+  const core = loadCatalogueCore(client);
   let base;
   try {
-    const [books,series,bookSeries] = await Promise.all([
-      rows(client,'books','id,title,original_publication_year,cover_url_preferred,book_authors(author_order,authors(name))'),
-      rows(client,'series','id,name,notes'),rows(client,'book_series','book_id,series_id,series_order')
-    ]);
-    base={books:books.map(book=>({...book,authors:(book.book_authors || []).sort((a,b)=>(a.author_order??0)-(b.author_order??0)).map(a=>a.authors?.name).filter(Boolean).join(', ')})),series,bookSeries};
-  } catch(error) { return {error:'Collection status is temporarily unavailable. Your books are unchanged.',errorDetail:error.message,available:false}; }
-  try {
-    const collections=await rows(client,'collections');
-    const [works,memberships,paths,entries]=await Promise.all([
-      rows(client,'collection_catalogue_books'),rows(client,'collection_memberships'),rows(client,'reading_paths'),rows(client,'reading_path_entries')
-    ]);
-    let assessments=[],assessmentJobs=[];
-    try {
-      [assessments,assessmentJobs]=await Promise.all([rows(client,'collection_assessments'),rows(client,'collection_assessment_jobs')]);
-    } catch(error) {
-      if(!['42P01','PGRST205'].includes(error.code)) return {...base,collections,works,memberships,paths,entries,available:true,error:'Librarian assessments are temporarily unavailable. Try again.'};
+    const backend = Promise.all([
+      rows(client,'collections'),rows(client,'collection_catalogue_books'),rows(client,'collection_memberships'),rows(client,'reading_paths'),rows(client,'reading_path_entries'),
+      Promise.all([rows(client,'collection_assessments'),rows(client,'collection_assessment_jobs')]).catch(error => error)
+    ]).catch(error => error);
+    base = await core;
+    const result = await backend;
+    if (!Array.isArray(result)) throw result;
+    const [collections,works,memberships,paths,entries,assessmentResult] = result;
+    const [assessments, assessmentJobs] = Array.isArray(assessmentResult) ? assessmentResult : [[], []];
+    if (!Array.isArray(assessmentResult) && !['42P01','PGRST205'].includes(assessmentResult.code)) {
+      return {...base,collections,works,memberships,paths,entries,available:true,error:'Librarian assessments are temporarily unavailable. Try again.'};
     }
     return {...base,collections,works,memberships,paths,entries,assessments,assessmentJobs,available:collections.length>0&&works.length>0};
   } catch(error) {
+    if (!base) return {error:'Collection status is temporarily unavailable. Your books are unchanged.',errorDetail:error.message,available:false};
     // An explicitly supported deployment order: verified public catalogue works
     // before the additive backend migration. Other failures remain visible.
     if(['42P01','PGRST205'].includes(error.code)) return {...base,available:false};
