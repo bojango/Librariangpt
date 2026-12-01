@@ -28,7 +28,7 @@ The shelf displays a committed discovery and its sourced reason while the existi
 
 The full Book page displays the personal rating only when there is a Library entry, and labels Goodreads and compatibility independently. Journey associations and current reading-order warnings appear alongside the existing detail components. The Home count is scoped to the featured journey, and its journey page places pending additions above the accepted order. Opening a book or deciding a journey proposal creates no Library or Wishlist entry.
 
-The [replacement scheduled prompt](proactive-librarian-task-prompt.md) includes the exact payload, checkpoint, verification and follow-up steps. Apply it to the existing task only as part of the approved release. No schedule or task setting was modified during this work.
+The scheduled discovery instructions include the exact payload, checkpoint, verification and follow-up steps. ChatGPT will combine them with the existing Phase 4B narrative research workflow after release approval. [Scheduled discovery instructions](proactive-librarian-task-prompt.md)
 
 ## Verification
 
@@ -41,13 +41,15 @@ Run `npm run build`, `npm run check`, `npm test` and `npm run test:e2e -- --work
 
 The fixtures use public bibliographic facts and controlled reader feedback. The Goodreads test value comes from a public indexed copy of the Goodreads work page. The workflow does not rely on a live Goodreads response. [Shadow Divers publisher page](https://www.penguinrandomhouse.com/books/96300/shadow-divers-by-robert-kurson/) · [Shadow Divers on Goodreads](https://www.goodreads.com/book/show/9530.Shadow_Divers) · [Jungle of Stone author page](https://www.williamcarlsen.com/)
 
-The [mobile screenshots](evidence/proactive-librarian/README.md) show the fixture after verified publication. Hosted PostgREST and the exact unattended task runtime remain release checks. Physical barcode testing reported for generation 134 preceded this branch.
+The mobile screenshots show the fixture after verified publication. The staging and release report records the public HTTPS checks, the production-equivalent rehearsal and the remaining managed-platform and task-runtime checks. Physical barcode testing reported for generation 134 preceded this branch. [Mobile screenshots](evidence/proactive-librarian/README.md) · [Staging and release report](proactive-librarian-staging.md)
 
 ## Deployment after separate approval
 
-1. Back up the current database and record the deployed frontend commit and automation prompt. Rehearse the migration and the prior-generation fallback with staging credentials and a fixture reader. Check owner access, denial for other roles, published recommendation data and receipt lookup via the actual staging API and connector.
-2. Apply the additive migration using the normal Supabase migration pipeline. Verify discovery overloads and their grants, the `v_ai_recommendations` read and the two new owner RPCs. Deploy the reviewed generation 135 frontend only after the migration is available.
-3. Apply the exact replacement prompt. Verify SQL and public web access in the same unattended runtime before its first approved write. Confirm the first real run via a separate discovery receipt, then verify any assessment and pending journey proposal independently. The expired December 1 work can be reclaimed normally if it is still due.
+Follow the cutover runbook for the exact guarded migration, artifact hashes and managed-platform checks. [Staging and cutover runbook](proactive-librarian-staging.md#cutover-after-separate-approval)
+
+1. Back up the current database and record the deployed frontend commit and automation prompt. Verify the approved guards and the read-only production baseline against the staging results.
+2. Apply the single additive migration through the reviewed guarded release file. Verify discovery overloads and their grants, the `v_ai_recommendations` read and the two new owner RPCs. Deploy the reviewed generation 135 frontend only after the migration is available.
+3. Combine the discovery instructions with the existing Phase 4B workflow. Verify SQL and public web access in the same unattended runtime before its first approved write. Confirm the first real run via a separate discovery receipt, then verify any assessment and pending journey proposal independently. The expired December 1 work can be reclaimed normally if it is still due.
 4. Smoke-test a Library book, an unowned recommendation, pending journey additions, ISBN scanning, a protected manual cover, NFC, Up Next and a spoiler-safe narrative page. Verify the app and service worker report the same generation.
 
 ## Rollback after separate approval
