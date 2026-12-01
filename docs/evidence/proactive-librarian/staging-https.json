@@ -1,0 +1,60 @@
+{
+  "https": true,
+  "externalHttps": true,
+  "cutover": {
+    "schemaCacheReloaded": true,
+    "before": "20261201054430",
+    "after": "20261201092150"
+  },
+  "postgrestRoles": [
+    "anon",
+    "owner",
+    "foreign",
+    "service_role",
+    "invalid JWT"
+  ],
+  "privateRpcsNotExposed": true,
+  "receiptConfirmed": true,
+  "assessmentConfirmed": true,
+  "visibilityBeforeAssessment": true,
+  "unavailableGoodreadsPublished": true,
+  "browsers": [
+    {
+      "name": "Chromium",
+      "https": true,
+      "worker": true,
+      "workerOrigin": "https",
+      "requests": 51,
+      "pageErrors": 0,
+      "decision": "Accept"
+    },
+    {
+      "name": "iPhone WebKit",
+      "https": true,
+      "worker": true,
+      "workerOrigin": "https",
+      "requests": 51,
+      "pageErrors": 0,
+      "decision": "Reject"
+    }
+  ],
+  "decisions": [
+    "accept",
+    "reject",
+    "stale",
+    "prior rejection excluded"
+  ],
+  "noImplicitWishlist": true,
+  "narratives": {
+    "research": "published, duplicate and conflict",
+    "rawApiDenied": true,
+    "bridgeModes": [
+      "progress_only",
+      "confirmed_narrative",
+      "progress_only after optional failure"
+    ],
+    "cachedChapterMap": "receipt only",
+    "narrativeFeedback": "linked once to existing canonical discovery work",
+    "discussion": "recorded and idempotent"
+  }
+}

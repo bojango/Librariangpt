@@ -27,7 +27,7 @@ export function recommendationAssessment(item) {
     date: date && Number.isFinite(date.getTime()) ? dateFormat.format(date) : '',
     assessedAt,
     whyNow: relevance != null ? item.current_relevance_reason : '',
-    why: (item.assessment_id ? item.compatibility_reason : item.why_recommended) || ''
+    why: item.compatibility_reason || item.why_recommended || ''
   };
 }
 

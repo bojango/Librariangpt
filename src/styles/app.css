@@ -57,6 +57,15 @@
 .home-journey-meta { display:flex; flex-wrap:wrap; column-gap:16px; row-gap:5px; margin:10px 0 14px; color:var(--muted); font-size:.75rem; }
 .home-journey-meta .journey-progress { display:flex; align-items:center; gap:8px; }
 .home-journey-meta progress { width:50px; height:4px; accent-color:var(--accent); }
+.journey-pending-link { color:var(--accent-dark); text-underline-offset:3px; }
+.journey-additions > header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 12px; }
+.journey-additions > header h2 { margin:0; }
+.journey-additions > header span,.journey-addition-facts { color:var(--muted); font-size:.78rem; }
+.journey-addition-facts { display:flex; flex-wrap:wrap; gap:5px 12px; font-weight:650; }
+.journey-addition .path-actions { margin-block:10px 0; }
+.journey-addition .path-actions .btn { min-height:44px; }
+.journey-addition .collection-book-copy h3 a { color:var(--text); }
+.journey-detail .collection-book-cover a { display:block; }
 .journey-film { position:relative; overflow-x:auto; overscroll-behavior-inline:contain; padding-bottom:9px; scrollbar-width:none; }
 .journey-film::-webkit-scrollbar { display:none; }
 .journey-film ol { display:flex; width:max-content; min-width:100%; margin:0; padding:0; list-style:none; }
@@ -1667,6 +1676,20 @@ html[data-theme="reading-room"] :is(.book-card, .upnext-card, .recommended-card)
   cursor: pointer;
 }
 .recommendation-editorial-card:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 3px; }
+.recommendation-editorial-card,.recommended-card { text-decoration:none; }
+.recommendation-actions .btn { text-decoration:none; }
+.recommendation-panel h3 { margin:14px 0 4px; font-size:1rem; }
+.recommendation-panel .badge { margin-top:10px; }
+.book-journey-context { margin-block:20px; }
+.book-journey-context h2 { margin:0 0 8px; font-size:1.2rem; }
+.book-journey-context ul { padding:0; margin:0; list-style:none; }
+.book-journey-context li { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline; padding:7px 0; border-top:1px solid var(--line); }
+.book-journey-context a { color:var(--text); text-underline-offset:3px; }
+.book-journey-context li span { color:var(--muted); font-size:.8rem; }
+.rating-primary-row .compatibility-card { text-align:left; }
+@media (min-width:700px) {
+  .rating-primary-row:has(.compatibility-card):has(.rating-user) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
 .recommendation-editorial-visual { min-width: 0; }
 .recommendation-editorial-cover { width: 100%; box-shadow: none; }
 .recommendation-editorial-score {

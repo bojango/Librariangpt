@@ -72,7 +72,7 @@ function recommendationCard(item) {
   const timely = assessment.relevance ? `<span class="recommended-badge recommendation-timely">Now ${assessment.relevance}/10</span>` : '';
   const badges = fit || timely ? `<div class="recommended-card-top">${fit}${timely}</div>` : '';
   const reason = assessment.whyNow || assessment.why;
-  return `<article class="recommended-card ${item.recommendation_strength === 'Wildcard' ? 'is-wildcard' : ''}" data-recommendation-id="${esc(item.recommendation_id)}" tabindex="0" role="button">${cover(item, 'recommended-cover')}<div class="recommended-copy">${badges}<h3>${esc(item.title)}</h3><p class="recommended-author">${esc(item.authors || 'Unknown author')}</p>${reason ? `<p class="recommended-reason">${esc(reason)}</p>` : ''}${recommendationAssessmentMeta(assessment)}</div></article>`;
+  return `<a class="recommended-card ${item.recommendation_strength === 'Wildcard' ? 'is-wildcard' : ''}" href="#/book/${encodeURIComponent(item.id)}" data-open-book="${esc(item.id)}" aria-label="Open recommendation for ${esc(item.title)}">${cover(item, 'recommended-cover')}<div class="recommended-copy">${badges}<h3>${esc(item.title)}</h3><p class="recommended-author">${esc(item.authors || 'Unknown author')}</p>${reason ? `<p class="recommended-reason">${esc(reason)}</p>` : ''}${recommendationAssessmentMeta(assessment)}</div></a>`;
 }
 
 function recommendations(state) {

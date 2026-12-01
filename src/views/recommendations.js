@@ -1,6 +1,7 @@
 import { chrome } from '../ui/chrome.js';
 import { cover, esc } from '../ui/format.js';
 import { rankRecommendations, recommendationAssessment, recommendationAssessmentMeta } from '../features/recommendation-presentation.js';
+import { routeHash } from '../router.js';
 
 function recommendationRow(item) {
   const assessment = recommendationAssessment(item);
@@ -10,7 +11,7 @@ function recommendationRow(item) {
   const timely = assessment.relevance
     ? `<p class="recommendation-editorial-reason recommendation-why-now"><strong>Current relevance ${assessment.relevance}/10</strong> ${esc(assessment.whyNow || '')}</p>` : '';
   const fit = assessment.why ? `<p class="recommendation-editorial-reason">${esc(assessment.why)}</p>` : '';
-  return `<article class="recommendation-editorial-card" data-recommendation-id="${esc(item.recommendation_id)}" tabindex="0" role="button" aria-label="Open recommendation for ${esc(item.title)}"><div class="recommendation-editorial-visual">${cover(item, 'recommendation-editorial-cover')}${score}</div><div class="recommendation-editorial-copy">${strength}<h2>${esc(item.title)}</h2><p class="recommendation-editorial-author">${esc(item.authors || 'Unknown author')}</p>${timely}${fit}${recommendationAssessmentMeta(assessment)}</div></article>`;
+  return `<a class="recommendation-editorial-card" href="${routeHash({ name: 'book', bookId: item.id })}" data-open-book="${esc(item.id)}" aria-label="Open recommendation for ${esc(item.title)}"><div class="recommendation-editorial-visual">${cover(item, 'recommendation-editorial-cover')}${score}</div><div class="recommendation-editorial-copy">${strength}<h2>${esc(item.title)}</h2><p class="recommendation-editorial-author">${esc(item.authors || 'Unknown author')}</p>${timely}${fit}${recommendationAssessmentMeta(assessment)}</div></a>`;
 }
 
 export function recommendationsView(state) {

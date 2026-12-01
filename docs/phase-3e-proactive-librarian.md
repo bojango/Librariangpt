@@ -4,6 +4,8 @@ Phase 3E builds from production Phase 3 at generation 130. ChatGPT interprets th
 
 Generation 131 preparation and the populated-backup rehearsal are documented in the [release readiness runbook](phase-3e-release-readiness.md).
 
+Generation 135 adds a saved research checkpoint, independent proposal decisions and a receipt lookup. Its deployment and automation handoff are in the [reliability review](proactive-librarian-reliability.md) and [replacement scheduled task prompt](proactive-librarian-task-prompt.md).
+
 ## When to research
 
 | Signal | First action |
