@@ -1517,6 +1517,8 @@ app.addEventListener('click', async event => {
       if (generation === sessionGeneration && store.value.route.name === 'recommendations') await loadRecommendationGroup();
     } catch {
       if (generation === sessionGeneration) paint(errorView(libraryLoadError, { retryLibrary: true }));
+    } finally {
+      retryLibrary.disabled = false;
     }
     return;
   }

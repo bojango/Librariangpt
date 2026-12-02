@@ -73,7 +73,7 @@ test('a failed startup read offers retry and never presents the claim form', asy
   await page.route('**/rest/v1/v_library?*', async route => {
     libraryReads += 1;
     if (libraryReads === 2) await recovery;
-    return libraryReads <= 2 ? json(route, { message: 'Library temporarily unavailable' }, 503) : route.fallback();
+    return libraryReads <= 3 ? json(route, { message: 'Library temporarily unavailable' }, 503) : route.fallback();
   });
   await page.goto('/');
   try {
@@ -87,8 +87,11 @@ test('a failed startup read offers retry and never presents the claim form', asy
   await expect(page.getByRole('heading', { name: 'Claim your library.' })).toHaveCount(0);
   await expect.poll(() => libraryReads).toBe(2);
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.poll(() => libraryReads).toBe(3);
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'NFC Test Book' })).toBeVisible();
-  expect(libraryReads).toBe(3);
+  expect(libraryReads).toBe(4);
 });
 
 test('startup retries a failed signed-in bootstrap once before offering manual retry', async ({ page }) => {
