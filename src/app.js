@@ -1,4 +1,4 @@
-import { clearInflightRequests, supabase } from './data/supabase.js';
+import { clearInflightRequests, setNetworkDiagnosticHook, supabase } from './data/supabase.js';
 import { loadTimeSession, loadNfcDestination, loadPendingStart, controlTimeSession, setTimeSessionKind, finishTimeSession } from './data/nfc.js';
 import { readingSessionFinishView } from './views/reading-session-finish.js';
 import { readingSessionActiveView } from './views/reading-session-active.js';
@@ -6,21 +6,21 @@ import { attachSessionDisplay, createNfcLifecycleCheck } from './features/readin
 import { attachSessionBookPicker, sessionBookPickerMarkup } from './features/session-book-picker.js';
 import { chrome } from './ui/chrome.js';
 import { openNfcBookmarks } from './features/nfc-bookmark.js';
-import { clearRequestDedupe, editUpNext, invoke, loadBookDetail, loadUpNext, refreshLibrary, rpc, setDataDiagnosticHook, updateReaderProfile, uploadProfileAvatar } from './data/library.js';
+import { clearRequestDedupe, editUpNext, invoke, loadBookDetail, loadCurrentChapters, loadLibraryBooks, loadLibraryBookSummary, loadReaderProfile, loadReadingHistory, loadReadingRecords, loadReadingTimeSessions, loadRecommendations, loadTasteProfile, loadUpNext, refreshUpNextPlanner, rpc, setDataDiagnosticHook, signedAvatarUrl, updateReaderProfile, uploadProfileAvatar } from './data/library.js';
+import { createPresentationCache } from './data/presentation-cache.js';
 import { createAppState } from './state.js';
-import { createRouter, parseRoute, routeHash } from './router.js';
-import { detailFingerprint, sameRoute, snapshotFingerprint } from './lifecycle.js';
+import { createRouter, parseRoute } from './router.js';
+import { detailFingerprint, sameRoute } from './lifecycle.js';
 import { authView, claimView, errorView } from './views/auth.js';
-import { homeView, upNextShelf, VISIBLE_UP_NEXT_COUNT } from './views/home.js';
+import { homeRecommendationsSection, homeView, upNextShelf, VISIBLE_UP_NEXT_COUNT } from './views/home.js';
 import { libraryView } from './views/library.js';
 import { collectionsView, collectionDetailView, catalogueBookView } from './views/collections.js';
-import { thematicPathView } from './views/thematic-paths.js';
+import { homeJourney, thematicPathView } from './views/thematic-paths.js';
 import { buildCollections, catalogueBook, workRouteId } from './features/collections.js';
-import { addCatalogueToWishlist, addThematicBookToWishlist, changeThematicAddition, changeThematicPath, loadCollectionData, readThematicPaths, saveReadingPath } from './data/collections.js';
+import { addCatalogueToWishlist, addThematicBookToWishlist, changeThematicAddition, changeThematicPath, clearSeriesCatalogue, loadCatalogue, readThematicPaths, saveReadingPath } from './data/collections.js';
 import { profileEditMarkup, profilePhotoActionsMarkup, profileView } from './views/profile.js';
 import { recommendationsView } from './views/recommendations.js';
 import { bookDetailView } from './views/book-detail.js';
-import { loadingBookView } from './views/loading.js';
 import { closeModal, showModal, toast } from './ui/feedback.js';
 import { openAddBook } from './features/add-book.js';
 import { addToWishlist, confirmPause, openCollectionStatus, openCoverPicker, openDnf, openFinish, openPageCount, openProgress, openReview, openStart, refreshMetadata } from './features/reading-actions.js';
@@ -36,6 +36,7 @@ import { activateCovers, collectCoverImages, reuseCoverImages, setCoverDiagnosti
 import { animateProgress, createStartupReveal, installMotionController, progressSnapshot } from './ui/motion.js';
 import { installScrollLifecycle } from './scroll-lifecycle.js';
 import { createSupabaseDiagnosticUploader, diagnostics } from './diagnostics/diagnostics.js';
+import { installPerformanceDiagnostics, measureVisibleRoute } from './diagnostics/performance.js';
 import { connectServiceWorkerDiagnostics, diagnosticScrollTo, installDiagnosticsInstrumentation, recordCurrentTitleState, requestServiceWorkerDiagnosticSnapshot } from './diagnostics/instrumentation.js';
 import { diagnosticHistoryMarkup, diagnosticsMenuMarkup, openIssueMarker, syncTestIndicator } from './diagnostics/ui.js';
 import { isGoodreadsRefreshDue } from './utils/metadata.js';
@@ -66,7 +67,7 @@ async function isbnTool(kind, book = null) {
   } catch { toast('Scanner tools could not load. Check your connection and try again.', true); }
 }
 import { initialiseTheme, READING_ROOM_THEME } from './ui/theme.js';
-import { FONT_OPTIONS, applyPreferences, cachePreferences, copySectionReset, effectiveAppearance, preferenceStatesEqual, readCachedPreferences, loadRemotePreferences, normalisePreferences, saveRemotePreferences, sectionReset, themeReset, updateAppearanceDraft, updateCopyDraft, validHex } from './ui/preferences.js';
+import { FONT_OPTIONS, applyPreferences, copySectionReset, effectiveAppearance, preferenceStatesEqual, readCachedPreferences, loadRemotePreferences, normalisePreferences, saveRemotePreferences, sectionReset, themeReset, updateAppearanceDraft, updateCopyDraft, validHex } from './ui/preferences.js';
 import { UI_COPY } from './ui/copy.js';
 import { escapeHtml } from './utils/text.js';
 import { installHeaderGreetingClock } from './ui/chrome.js';
@@ -80,7 +81,7 @@ const revealStartup = createStartupReveal(app.querySelector('.boot-screen'), { o
 installHeaderGreetingClock();
 installStatusSurface();
 initialiseTheme();
-let preferences = readCachedPreferences();
+let preferences = normalisePreferences({ appearanceOverrides: readCachedPreferences().appearanceOverrides });
 applyPreferences(preferences);
 const store = createAppState();
 let router;
@@ -94,33 +95,52 @@ let queueReadVersion = 0;
 let queueNeedsRead = false;
 let libraryLoaded = false;
 let libraryLoadError = null;
-let readingDataRevision = 0;
-let snapshotReadingRevision = 0;
+let dataRevision = 0;
+let preferenceRevision = 0;
+let presentationCache = null;
+const pendingGroups = new Map();
+const loadedGroups = new Map();
+let homeCovers = null;
+let homeShelfPositions = new Map();
+let libraryIsCached = false;
+let lastLibraryValidation = 0;
+const dirtyBooks = new Set();
+let startupNfcRecovery = null;
 let scrollRestoreFrame = null;
-let sessionBootstrapUser = null;
 let scrollTrackingSuspended = false;
 let diagnosticDisposer = null;
 let serviceWorkerRegistration = null;
 let motionController = null;
 let skipNextRouteTransition = false;
 let activityLoadVersion = 0;
+let visibleRouteMeasurement = null;
 let collectionRefresh = null;
 let journeyDetail = null;
 let journeyRequest = null;
 let journeyMutation = null;
 
-async function refreshCollections() {
-  if(collectionRefresh || !store.value.session || store.value.pathDraft || store.value.pathSaving) return;
-  const generation=sessionGeneration,route={...store.value.route};
-  const before=JSON.stringify(store.value.collectionData);
-  const pending=loadCollectionData().then(async data=>{
-    if(sessionGeneration!==generation || store.value.pathDraft || store.value.pathSaving) return;
+const collectionRoute = route => ['collections', 'collection'].includes(route.name);
+const validRows = (value, check) => Array.isArray(value) && value.every(row => row && typeof row === 'object' && check(row));
+const validBookCard = book => typeof book.id === 'string' && typeof book.title === 'string';
+const validSavedBook = (detail, id) => detail?.routeBookId === id && validBookCard(detail.book || {}) &&
+  ['ratings', 'quotes', 'journeys', 'readingOrder', 'accolades', 'readingTimeSessions'].every(key =>
+    detail[key] == null || validRows(detail[key], () => true));
+
+async function refreshCollections({ repaint = true } = {}) {
+  if (collectionRefresh) return collectionRefresh;
+  if(!store.value.session || store.value.pathDraft || store.value.pathSaving) return;
+  const generation=sessionGeneration, revision=dataRevision, route={...store.value.route};
+  const pending=loadCatalogue().then(async data=>{
+    if(sessionGeneration!==generation || revision !== dataRevision || store.value.pathDraft || store.value.pathSaving) return;
+    const previous = store.value.collectionData;
+    const summaries = { thematicPaths: previous?.thematicPaths, thematicPathsError: previous?.thematicPathsError };
     // Retain a previously loaded catalogue during a temporary provider/API error.
-    const next=data.error&&store.value.collectionData?.available?{...store.value.collectionData,error:data.error,
-      thematicPaths:data.thematicPaths ?? store.value.collectionData.thematicPaths,thematicPathsError:data.thematicPathsError}:data;
-    if(before===JSON.stringify(next)) return;
-    store.value.collectionData=next;
-    if(sameRoute(store.value.route,route)&&['collections','collection','book'].includes(route.name)) await renderRoute(route,{mode:'refresh'});
+    const next = { ...(data.error && previous?.available ? { ...previous, error: data.error } : data), ...summaries };
+    store.value.collectionData = next;
+    loadedGroups.set('catalogue', Date.now());
+    if (repaint && sameRoute(store.value.route, route) && collectionRoute(route) && JSON.stringify(previous) !== JSON.stringify(next)) {
+      await renderRoute(route, { mode: 'refresh' });
+    }
   }).catch(error=>console.info('[Reading Room] collection refresh deferred:',error?.message || error)).finally(()=>{if(collectionRefresh===pending)collectionRefresh=null;});
   collectionRefresh=pending;
   return pending;
@@ -176,7 +196,9 @@ async function refreshActivity({ more = false, filter = null, background = false
 // depending on optional Realtime publication configuration.
 window.setInterval(() => {
   if(document.visibilityState!=='visible') return;
-  if(['collections','collection','book'].includes(store.value.route.name)) void refreshCollections();
+  if (collectionRoute(store.value.route)) void refreshCollections();
+  if (['home', 'collections', 'collection'].includes(store.value.route.name)) void loadJourneySummaries();
+  if (['home', 'recommendations'].includes(store.value.route.name)) void loadRecommendationGroup();
   if(store.value.route.name==='journey') void refreshJourney();
   if (store.value.route.name !== 'profile' || store.value.profileTab !== 'feed') return;
   if (!store.value.activityFeed.loading) void refreshActivity({ background: true });
@@ -193,6 +215,7 @@ diagnostics.configure({
 function startDiagnosticRuntime() {
   if (!diagnostics.isEnabled() || diagnosticDisposer) return;
   const disposeLifecycle = installDiagnosticsInstrumentation({ diagnostics, getRoute: () => store.value.route });
+  const disposePerformance = installPerformanceDiagnostics(diagnostics);
   const controllerChange = () => {
     diagnostics.event('sw_controllerchange', { controlled: Boolean(navigator.serviceWorker?.controller) });
     connectServiceWorkerDiagnostics(diagnostics, serviceWorkerRegistration).catch(() => {});
@@ -200,12 +223,15 @@ function startDiagnosticRuntime() {
   navigator.serviceWorker?.addEventListener('controllerchange', controllerChange);
   setCoverDiagnosticHook(diagnostics);
   setDataDiagnosticHook(diagnostics);
+  setNetworkDiagnosticHook(diagnostics);
   diagnosticDisposer = () => {
     disposeLifecycle();
+    disposePerformance();
     navigator.serviceWorker?.removeEventListener('controllerchange', controllerChange);
     navigator.serviceWorker?.controller?.postMessage({ type: 'SET_DIAGNOSTICS', enabled: false });
     setCoverDiagnosticHook(null);
     setDataDiagnosticHook(null);
+    setNetworkDiagnosticHook(null);
     diagnosticDisposer = null;
   };
   diagnostics.event('app_generation', { generation: document.querySelector('meta[name="reading-room-generation"]')?.content || 'unknown' });
@@ -277,8 +303,9 @@ function positionAfterPaint(top, reason, route, renderMode, { save = false } = {
   });
 }
 
-function paint(html, { restore = false, restoreY: requestedRestoreY = null, preserveScroll = null, positionY = null, positionReason = 'route_position', lockScrollAnchor = false, reuseCovers = false, transition = false, renderMode = 'direct' } = {}) {
+function paint(html, { restore = false, restoreY: requestedRestoreY = null, preserveScroll = null, positionY = null, positionReason = 'route_position', lockScrollAnchor = false, reuseCovers = false, transition = false, renderMode = 'direct', routePending = false } = {}) {
   const tracing = diagnostics.isActive();
+  const paintStarted = tracing ? performance.now() : 0;
   cancelScrollRestore();
   if (restore || Number.isFinite(positionY) || Number.isFinite(preserveScroll)) {
     scrollTrackingSuspended = true;
@@ -288,7 +315,16 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
   const restoreY = restore ? (Number.isFinite(requestedRestoreY) ? requestedRestoreY : store.scrollFor(restoreRoute.name)) : null;
   const oldCoverCount = tracing ? app.querySelectorAll('.cover-image').length : 0;
   const previousProgress = progressSnapshot(app);
-  const coverPool = reuseCovers ? collectCoverImages(app) : null;
+  const enteringHome = store.value.route.name === 'home';
+  const leavingHome = app.dataset.routeView === 'home' && !enteringHome;
+  const homeActuallyRendered = app.querySelector('main #up-next-section');
+  const shelfKey = row => row.closest('section')?.querySelector('h2')?.textContent || row.className;
+  if (homeActuallyRendered) {
+    homeShelfPositions = new Map([...app.querySelectorAll('main .shelf, main .upnext-row, main .recommended-row')].map(row => [shelfKey(row), row.scrollLeft]));
+    if (leavingHome) homeCovers = collectCoverImages(app, { completeOnly: true });
+  }
+  const coverPool = enteringHome && homeCovers ? homeCovers : reuseCovers ? collectCoverImages(app) : null;
+  if (enteringHome) homeCovers = null;
   const oldTimeline = app.querySelector('[data-journey-timeline]');
   const timelinePosition = oldTimeline?.scrollLeft;
   if (tracing) diagnostics.event('paint_start', { route: store.value.route.name, render_mode: renderMode, restore_requested: Boolean(restore), preserve_scroll: Number.isFinite(preserveScroll), old_cover_count: oldCoverCount });
@@ -304,7 +340,7 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
   if (currentLayout && nextLayout) {
     const currentMain = currentLayout.querySelector(':scope > main');
     const nextMain = nextLayout.querySelector(':scope > main');
-    const openEditionDetails = currentMain.querySelector('.metadata-accordion[open] [data-cover-picker]');
+    const openEditionDetails = currentMain.querySelector('.metadata-accordion[open]');
     if (renderMode === 'refresh' && openEditionDetails
       && currentMain.querySelector('.detail-header')?.dataset.bookId === nextMain.querySelector('.detail-header')?.dataset.bookId) {
       nextMain.querySelector('.metadata-accordion')?.setAttribute('open', '');
@@ -320,11 +356,14 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
     if (transition) markRouteEntry(nextLayout?.querySelector(':scope > main'));
     app.replaceChildren(template.content);
   }
-  app.dataset.routeView = store.value.route.name;
+  app.dataset.routeView = routePending ? 'loading' : store.value.route.name;
   syncQueueControls();
   revealStartup(app);
   syncStatusSurface(document, { force: true });
   activateCovers(activationRoot);
+  if (enteringHome) {
+    for (const row of activationRoot.querySelectorAll('.shelf, .upnext-row, .recommended-row')) row.scrollLeft = homeShelfPositions.get(shelfKey(row)) || 0;
+  }
   activateAwardLogos(activationRoot);
   animateProgress(activationRoot, previousProgress);
   const timeline = activationRoot.querySelector('[data-journey-timeline]');
@@ -351,7 +390,7 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
   recordCurrentTitleState(diagnostics, 'home_paint_complete');
   if (tracing) {
     const newCoverCount = activationRoot.querySelectorAll('.cover-image').length;
-    diagnostics.event('paint_complete', { route: store.value.route.name, render_mode: renderMode, replacement, transition, restore_requested: Boolean(restore), preserve_scroll: Number.isFinite(preserveScroll), old_cover_count: oldCoverCount, new_cover_count: newCoverCount, covers_reused: reusedCoverCount, covers_recreated: Math.max(0, newCoverCount - reusedCoverCount) });
+    diagnostics.event('paint_complete', { route: store.value.route.name, render_mode: renderMode, replacement, transition, restore_requested: Boolean(restore), preserve_scroll: Number.isFinite(preserveScroll), old_cover_count: oldCoverCount, new_cover_count: newCoverCount, covers_reused: reusedCoverCount, covers_recreated: Math.max(0, newCoverCount - reusedCoverCount), duration_ms: Math.round(performance.now() - paintStarted) });
   }
   if (restore) positionAfterPaint(restoreY, restore === 'startup' ? 'startup_restore' : 'route_return_restore', restoreRoute, renderMode, { save: true });
   else if (Number.isFinite(positionY)) positionAfterPaint(positionY, positionReason, { ...store.value.route }, renderMode);
@@ -371,7 +410,20 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
   const version = store.beginRender();
   diagnostics.event('route_render_start', { route: route.name, book_id: route.bookId || null, mode, render_generation: version, route_changed: routeChanged });
   store.setRoute(route);
+  if (diagnostics.isActive() && (routeChanged || mode === 'startup' || !visibleRouteMeasurement)) {
+    const cached = route.name === 'home' ? libraryIsCached
+      : route.name === 'book' && Boolean(presentationCache?.read(`book:${route.bookId}`, value => value?.routeBookId === route.bookId && Boolean(value.book)));
+    const measurement = { route: route.name, cached, started: mode === 'startup' ? 0 : performance.now() };
+    visibleRouteMeasurement = measurement;
+    measureVisibleRoute(diagnostics, app, { ...measurement, current: () => visibleRouteMeasurement === measurement && sameRoute(route, store.value.route) });
+  }
   if (!store.value.session) { paint(authView(store.value.authMode), { renderMode: mode }); diagnostics.event('route_render_complete', { route: route.name, mode, render_generation: version }); return; }
+  if (route.name === 'home' && mode === 'navigation') {
+    if (!loadedGroups.has('chapters')) void loadChapters();
+    if (!loadedGroups.has('journeys')) void loadJourneySummaries();
+    if (!loadedGroups.has('recommendations')) void loadRecommendationGroup();
+    if (!loadedGroups.has('queue-sync')) void synchroniseQueue();
+  }
   if(route.name==='collection') {
     const collection=buildCollections(store.value).find(c=>c.key===route.collectionKey);
     if(collection?.catalogue_type==='serialized_novel'&&collection.works.length===1) {
@@ -380,13 +432,13 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
   }
   if (route.name === 'reading-session-choose') {
     try {
-      await loadPendingStart(route.sessionId);
+      await Promise.all([loadPendingStart(route.sessionId), libraryLoaded ? null : loadSnapshot()]);
       if (!store.isCurrent(version)) return;
       paint(chrome(`<section class="reading-session-finish">${sessionBookPickerMarkup(store.value.books, { pending: true })}</section>`, 'home', { route: route.name, title: 'Choose book' }), { positionY: 0, renderMode: mode });
       attachSessionBookPicker(app, {
         select: async bookId => {
           const result = await controlTimeSession(route.sessionId, 'select', bookId);
-          await loadSnapshot();
+          await loadSnapshot({ invalidate: true });
           router.navigate({ name: 'reading-session-active', sessionId: result.session_id }, { replace: true });
         },
         cancel: async () => { await controlTimeSession(route.sessionId, 'cancel'); router.navigate({ name: 'home' }, { replace: true }); }
@@ -410,10 +462,29 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
     return;
   }
   if (!libraryLoaded && libraryLoadError) {
-    paint(errorView(libraryLoadError, { retryLibrary: true }), { renderMode: mode });
+    if (!['book', 'journey'].includes(route.name)) {
+      paint(errorView(libraryLoadError, { retryLibrary: true }), { renderMode: mode });
+      return;
+    }
+  }
+  if (!libraryLoaded && ['home', 'library', 'wishlist', 'profile'].includes(route.name)) {
+    paint(chrome('<p class="collection-state" role="status">Loading your library…</p>', route.name), { renderMode: mode, routePending: true });
     return;
   }
-  if (!store.value.books.length && !['collections','collection','journey','book','recommendations'].includes(route.name) && !store.value.aiRecommendations.length) { paint(claimView(), { renderMode: mode }); diagnostics.event('route_render_complete', { route: route.name, mode, render_generation: version }); return; }
+  if (libraryLoaded && !store.value.books.length && loadedGroups.has('recommendations') && !store.value.aiRecommendations.length && ['home', 'library', 'wishlist', 'profile'].includes(route.name)) {
+    paint(claimView(), { renderMode: mode });
+    return;
+  }
+  if (collectionRoute(route) && !loadedGroups.has('catalogue')) {
+    paint(chrome('<p class="collection-state" role="status">Loading your collections…</p>', 'library'), { renderMode: mode, routePending: true });
+    await Promise.all([refreshCollections({ repaint: false }), loadJourneySummaries({ repaint: false }), loadRecommendationGroup({ repaint: false })]);
+    if (!store.isCurrent(version)) return;
+    if (route.name === 'collection' && buildCollections(store.value).some(c => c.key === route.collectionKey && c.catalogue_type === 'serialized_novel' && c.works.length === 1)) {
+      const collection = buildCollections(store.value).find(c => c.key === route.collectionKey);
+      router.navigate({ name: 'book', bookId: workRouteId(collection.works[0]) }, { replace: true });
+      return;
+    }
+  }
 
   if (route.name==='journey') {
     if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(route.pathId)) {
@@ -433,46 +504,73 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
   }
 
   if (route.name === 'book') {
+    const revision = dataRevision;
+    const generation = sessionGeneration;
+    const current = () => store.isCurrent(version) && sessionGeneration === generation && revision === dataRevision && sameRoute(store.value.route, route);
     const shelfBook = store.value.aiRecommendations.find(book => book.id === route.bookId);
-    const seed = currentBook(route.bookId) || shelfBook || catalogueBook(store.value, route.bookId);
-    const paintedLoading = seed && !detail && store.value.detail?.routeBookId !== route.bookId && mode === 'navigation';
-    if (paintedLoading) paint(loadingBookView(seed), { transition, positionY: 0, positionReason: 'book_open_top', lockScrollAnchor: true, renderMode: mode });
+    const libraryBook = store.value.books.find(book => book.id === route.bookId);
+    const catalogue = route.bookId.startsWith('catalogue:') ? catalogueBook(store.value, route.bookId) : null;
+    const seed = libraryBook || shelfBook || catalogue;
+    const remembered = detail ? null : readPresentation(`book:${route.bookId}`, value => validSavedBook(value, route.bookId));
+    let shown = store.value.detail?.routeBookId === route.bookId ? store.value.detail : null;
+    let painted = false;
+    const summaries = loadedGroups.has('journeys') ? store.value.collectionData?.thematicPaths
+      : loadJourneySummaries({ repaint: false }).then(() => store.value.collectionData?.thematicPaths);
+    if (!loadedGroups.has('chapters')) void loadChapters();
+    const show = (candidate, partial = false) => {
+      if (!current()) return;
+      if (painted && detailFingerprint(shown) === detailFingerprint(candidate)) return;
+      store.value.detail = candidate;
+      store.value.route.returnTo = previousRoute;
+      paint(bookDetailView(store.value, { partial }), {
+        preserveScroll: painted ? window.scrollY : preservedY, positionY: !painted && routeChanged ? 0 : null,
+        positionReason: 'book_open_top', lockScrollAnchor: !painted && routeChanged,
+        reuseCovers: painted || mode === 'refresh', transition: transition && !painted,
+        renderMode: mode
+      });
+      shown = candidate;
+      painted = true;
+    };
+    if (!detail && mode !== 'refresh') {
+      if (remembered && (!libraryBook || !remembered.external)) show({ ...remembered, book: { ...remembered.book, ...libraryBook } });
+      else if (seed) show({ book: seed, routeBookId: route.bookId, external: !libraryBook }, true);
+      else paint(chrome('<p class="collection-state" role="status">Loading book…</p>', 'library', { route: 'book' }), { transition, renderMode: mode, routePending: true });
+    }
     try {
       const loadStarted = performance.now();
       diagnostics.event('book_detail_load_start', { book_id: route.bookId });
-      const nextDetail = detail || await loadBookDetail(route.bookId, store.value.collectionData?.thematicPaths);
+      const nextDetail = detail || await loadBookDetail(route.bookId, summaries, {
+        onCore: core => { if (!painted && !shown) show(core, true); }
+      });
       diagnostics.event('book_detail_load_complete', { book_id: route.bookId, duration_ms: Math.round(performance.now() - loadStarted) });
-      if (!store.isCurrent(version) || store.value.route.name !== 'book' || store.value.route.bookId !== route.bookId) { diagnostics.event('route_render_cancelled', { route: route.name, mode, render_generation: version, reason: 'stale_render' }); return; }
+      if (!current()) { diagnostics.event('route_render_cancelled', { route: route.name, mode, render_generation: version, reason: 'stale_render' }); return; }
       if (!nextDetail.book) {
         store.value.detail = null;
-        const catalogue = catalogueBook(store.value, route.bookId);
-        paint(catalogue ? catalogueBookView(store.value, catalogue) : errorView('This book could not be found.'), {
-          positionY: routeChanged ? 0 : null, preserveScroll: preservedY, transition: transition && !paintedLoading, renderMode: mode
+        if (route.bookId.startsWith('catalogue:') && !loadedGroups.has('catalogue')) await refreshCollections({ repaint: false });
+        if (!current()) return;
+        const fallback = catalogueBook(store.value, route.bookId);
+        paint(fallback ? catalogueBookView(store.value, fallback) : errorView('This book could not be found.'), {
+          positionY: routeChanged && !painted ? 0 : null, preserveScroll: preservedY, transition: transition && !painted, renderMode: mode
         });
         return;
       }
-      store.value.detail = nextDetail;
-      store.value.route.returnTo = previousRoute;
-      paint(bookDetailView(store.value), { preserveScroll: preservedY, positionY: !paintedLoading && routeChanged ? 0 : null, positionReason: 'book_open_top', lockScrollAnchor: !paintedLoading && routeChanged, reuseCovers: mode === 'refresh' || paintedLoading, transition: transition && !paintedLoading, renderMode: mode });
+      show(nextDetail);
+      presentationCache?.write(`book:${route.bookId}`, nextDetail);
       diagnostics.event('route_render_complete', { route: route.name, mode, render_generation: version });
       if (!nextDetail.external) maybeEnrich(nextDetail, version);
     } catch (error) {
       diagnostics.event('book_detail_load_failed', { book_id: route.bookId, name: error?.name, message: error?.message });
-      if (store.isCurrent(version)) paint(errorView(error.message || 'Could not load this book'), { renderMode: mode });
+      if (current() && !shown) paint(errorView(error.message || 'Could not load this book'), { renderMode: mode });
+      else if (current() && shown) {
+        const status = app.querySelector('[data-book-supplement-status]');
+        if (status) status.textContent = 'More book information is temporarily unavailable. Pull to refresh to retry.';
+        else toast('Showing saved book information. Pull to refresh when connected.', true);
+      }
     }
     return;
   }
 
   store.value.detail = null;
-  if (route.name === 'profile' && snapshotReadingRevision !== readingDataRevision) {
-    try {
-      if (dataLoad) await dataLoad;
-      if (store.isCurrent(version) && snapshotReadingRevision !== readingDataRevision) await loadSnapshot();
-    } catch (error) {
-      diagnostics.event('profile_snapshot_deferred', { name: error?.name, message: error?.message });
-    }
-    if (!store.isCurrent(version)) return;
-  }
   const options = mode === 'navigation'
     ? { restore: true, restoreY: routeRestoreY, transition, renderMode: mode }
     : mode === 'startup'
@@ -482,10 +580,18 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
   else if (route.name === 'collections') paint(collectionsView(store.value), options);
   else if (route.name === 'collection') paint(collectionDetailView(store.value), {...options, restore: false, positionY: routeChanged ? 0 : null});
   else if (route.name === 'library' || route.name === 'wishlist') paint(libraryView(store.value, route.name), options);
-  else if (route.name === 'recommendations') paint(recommendationsView(store.value), options);
+  else if (route.name === 'recommendations') {
+    if (mode === 'navigation' && Date.now() - (loadedGroups.get('recommendations') || 0) > 30_000) void loadRecommendationGroup();
+    if (!store.value.recommendationsStatus || store.value.recommendationsStatus === 'loading') {
+      paint(chrome('<p class="collection-state" role="status">Loading recommendations…</p>', 'library'), options);
+      void loadRecommendationGroup();
+    } else if (store.value.recommendationsStatus === 'unavailable') paint(errorView('Recommendations are temporarily unavailable.', { retryLibrary: true }), options);
+    else paint(recommendationsView(store.value), options);
+  }
   else {
     paint(profileView(store.value), options);
-    if (store.value.profileTab === 'feed') void refreshActivity({ background: store.value.activityFeed.loaded });
+    void loadProfileGroups();
+    if (store.value.profileTab === 'feed' && !store.value.activityFeed.loading) void refreshActivity({ background: store.value.activityFeed.loaded });
   }
   diagnostics.event('route_render_complete', { route: route.name, mode, render_generation: version });
 }
@@ -501,13 +607,14 @@ function syncQueueControls() {
 
 function setUpNext(queue) {
   const previous = store.value.upNext;
-  store.update({ upNext: queue });
+  const previousStatus = store.value.queueStatus;
+  store.update({ upNext: queue, queueStatus: 'ready' });
   syncQueueControls();
   if (store.value.route.name !== 'home') return;
   const current = app.querySelector('#up-next-section > :last-child');
   const visible = items => JSON.stringify(items.slice(0, VISIBLE_UP_NEXT_COUNT), (key, value) =>
     key === 'queue_updated_at' ? undefined : value);
-  if (!current || visible(previous) === visible(queue)) return;
+  if (!current || previousStatus === 'ready' && visible(previous) === visible(queue)) return;
   const template = document.createElement('template');
   template.innerHTML = upNextShelf(queue);
   const next = template.content.firstElementChild;
@@ -526,9 +633,16 @@ async function reconcileUpNext() {
   const user = store.value.session.user.id;
   try {
     const queue = await loadUpNext();
-    if (store.value.session?.user?.id === user && queueGeneration === generation && readVersion === queueReadVersion) setUpNext(queue);
+    if (store.value.session?.user?.id === user && queueGeneration === generation && readVersion === queueReadVersion && !queueEdit) {
+      setUpNext(queue);
+      presentationCache?.write('queue', queue);
+    }
   } catch {
     diagnostics.event('queue_reconcile_failed');
+    if (store.value.session?.user?.id === user && readVersion === queueReadVersion && !store.value.queueStatus) {
+      store.value.queueStatus = 'unavailable';
+      repaintData(['home']);
+    }
   }
 }
 
@@ -541,12 +655,15 @@ async function mutateUpNext(action, args) {
   const started = performance.now();
   queueEdit = edit;
   queueGeneration += 1;
+  presentationCache?.remove('queue');
+  clearInflightRequests();
   diagnostics.event('queue_mutation_start', { action, queue_count: previous.length });
   setUpNext(previewQueueEdit(previous, action, args, store.value.books));
   try {
     const queue = await editUpNext(action, args);
     if (!isCurrent()) return false;
     setUpNext(queue);
+    presentationCache?.write('queue', queue);
     diagnostics.event('queue_mutation_complete', { action, duration_ms: Math.round(performance.now() - started), queue_count: queue.length });
     const added = queue.find(item => item.id === args.book_id);
     toast(added ? `Added to Up Next at position ${added.position}.` : 'Reading queue updated.');
@@ -571,70 +688,323 @@ async function mutateUpNext(action, args) {
   }
 }
 
-async function loadSnapshot() {
+function readPresentation(key, validate) {
+  const entry = presentationCache?.read(key, validate);
+  diagnostics.event('presentation_cache_read', { dataset: key.startsWith('book:') ? 'book' : key, hit: Boolean(entry), age_ms: entry?.age });
+  return entry?.value;
+}
+
+function repaintData(routes) {
+  const route = store.value.route;
+  if (store.value.session && routes.includes(route.name)) void renderRoute(route, { mode: 'refresh' });
+}
+
+function updateHomeRecommendations() {
+  if (store.value.route.name !== 'home') return;
+  const current = app.querySelector('#ai-recommended-section');
+  if (!current) return;
+  const template = document.createElement('template');
+  template.innerHTML = homeRecommendationsSection(store.value);
+  const next = template.content.firstElementChild;
+  const scrollLeft = current.querySelector('.recommended-row')?.scrollLeft || 0;
+  reuseCoverImages(next, collectCoverImages(current), { activate: false });
+  current.replaceWith(next);
+  const row = next.querySelector('.recommended-row');
+  if (row) row.scrollLeft = scrollLeft;
+  activateCovers(next);
+}
+
+function updateHomeJourney() {
+  if (store.value.route.name !== 'home') return;
+  const recommendations = app.querySelector('#ai-recommended-section');
+  if (!recommendations) return;
+  const main = recommendations.parentElement;
+  const current = main.querySelector(':scope > .home-journey, :scope > .home-journey-link');
+  const template = document.createElement('template');
+  template.innerHTML = homeJourney(store.value.collectionData?.thematicPaths, store.value.books);
+  const next = template.content.firstElementChild;
+  const oldTimeline = current?.querySelector('[data-journey-timeline]');
+  const oldPosition = oldTimeline?.scrollLeft || 0;
+  if (next && current) reuseCoverImages(next, collectCoverImages(current), { activate: false });
+  current?.remove();
+  if (!next) return;
+  recommendations.before(next);
+  activateCovers(next);
+  const timeline = next.querySelector('[data-journey-timeline]');
+  const focal = timeline?.querySelector('[data-timeline-focal]');
+  if (timeline && focal) {
+    const sameFocal = oldTimeline?.dataset.journeyTimeline === timeline.dataset.journeyTimeline &&
+      oldTimeline.querySelector('[data-timeline-focal]')?.dataset.timelineFocal === focal.dataset.timelineFocal;
+    timeline.scrollLeft = sameFocal ? oldPosition : focal.offsetLeft;
+  }
+}
+
+function loadGroup(name, fetchData, apply, onFailure = () => {}) {
+  if (!store.value.session) return Promise.resolve();
+  if (pendingGroups.has(name)) return pendingGroups.get(name);
+  const generation = sessionGeneration;
+  const revision = dataRevision;
+  const started = performance.now();
+  const current = () => generation === sessionGeneration && revision === dataRevision;
+  const pending = Promise.resolve().then(fetchData).then(data => {
+    if (!current()) return;
+    loadedGroups.set(name, Date.now());
+    apply(data);
+    diagnostics.event('dataset_revalidated', { dataset: name, duration_ms: Math.round(performance.now() - started) });
+  }).catch(() => {
+    if (current()) onFailure();
+    diagnostics.event('dataset_unavailable', { dataset: name, duration_ms: Math.round(performance.now() - started) });
+  }).finally(() => {
+    if (pendingGroups.get(name) === pending) pendingGroups.delete(name);
+  });
+  pendingGroups.set(name, pending);
+  return pending;
+}
+
+function loadJourneySummaries({ repaint = true } = {}) {
+  return loadGroup('journeys', () => readThematicPaths(), paths => {
+    const previous = store.value.collectionData;
+    store.value.collectionData = { ...previous, thematicPaths: paths, thematicPathsError: false };
+    presentationCache?.write('journeys', paths);
+    if (repaint && JSON.stringify(previous?.thematicPaths ?? null) !== JSON.stringify(paths)) {
+      updateHomeJourney();
+      repaintData(['collections', 'collection']);
+    }
+  }, () => {
+    store.value.collectionData = { ...store.value.collectionData, thematicPathsError: true };
+    if (repaint) repaintData(['collections']);
+  });
+}
+
+function loadRecommendationGroup({ repaint = true } = {}) {
+  return loadGroup('recommendations', loadRecommendations, data => {
+    const changed = store.value.recommendationsStatus !== 'ready'
+      || JSON.stringify([store.value.recommendations, store.value.aiRecommendations]) !== JSON.stringify([data.recommendations, data.aiRecommendations]);
+    store.update({ ...data, recommendationsStatus: 'ready' });
+    presentationCache?.write('recommendations', data);
+    if (repaint && changed) {
+      updateHomeRecommendations();
+      repaintData(['recommendations', 'collections', 'collection']);
+      if (libraryLoaded && !store.value.books.length) repaintData(['home', 'library', 'wishlist', 'profile']);
+    }
+  }, () => {
+    if (store.value.recommendationsStatus === 'ready' || store.value.recommendationsStatus === 'cached') return;
+    store.value.recommendationsStatus = 'unavailable';
+    if (repaint) { updateHomeRecommendations(); repaintData(['recommendations']); }
+  });
+}
+
+function loadChapters() {
+  return loadGroup('chapters', loadCurrentChapters, chapters => {
+    const changed = JSON.stringify(store.value.chapters) !== JSON.stringify(chapters);
+    store.value.chapters = chapters;
+    presentationCache?.write('chapters', chapters);
+    if (changed) repaintData(['home']);
+  });
+}
+
+function synchroniseQueue() {
+  const generation = sessionGeneration;
+  const revision = dataRevision;
+  const current = () => generation === sessionGeneration && revision === dataRevision;
+  return loadGroup('queue-sync', async () => {
+    queueNeedsRead = true;
+    await reconcileUpNext();
+    if (!current()) return;
+    try { await refreshUpNextPlanner(); }
+    finally {
+      if (current()) {
+        queueNeedsRead = true;
+        await reconcileUpNext();
+      }
+    }
+  }, () => {});
+}
+
+function loadProfileGroups({ force = false } = {}) {
+  const tab = store.value.profileTab;
+  const renderProfile = () => {
+    if (store.value.route.name !== 'profile' || !libraryLoaded) return;
+    const template = document.createElement('template');
+    template.innerHTML = profileView(store.value);
+    const selectors = ['.profile-avatar', '.profile-identity', '.profile-bio', '.profile-card-stats'];
+    if (store.value.profileTab !== 'feed') selectors.push('.profile-tab-content');
+    for (const selector of selectors) {
+      const current = app.querySelector(selector);
+      const next = template.content.querySelector(selector);
+      if (!current || !next || current.contains(document.activeElement)) continue;
+      if (selector === '.profile-bio') current.textContent = next.textContent;
+      else if (selector === '.profile-identity') {
+        for (const field of ['.profile-inline-identity', '.profile-library-name', '.profile-genres']) {
+          current.querySelector(field).textContent = next.querySelector(field).textContent;
+        }
+      } else if (current.outerHTML !== next.outerHTML) current.replaceWith(next);
+    }
+  };
+  const load = (name, work, apply) => {
+    if (!force && Date.now() - (loadedGroups.get(name) || 0) < 30_000) return;
+    return loadGroup(name, work, value => {
+      apply(value);
+      store.value.profileDataStatus[name] = 'ready';
+      renderProfile();
+    }, () => {
+      store.value.profileDataStatus[name] = 'unavailable';
+      renderProfile();
+    });
+  };
+  return Promise.all([
+    load('profile', loadReaderProfile, profile => {
+      const avatarUrl = profile?.avatar_path === store.value.profile?.avatar_path ? store.value.profile?.avatarUrl : null;
+      store.value.profile = profile && { ...profile, avatarUrl };
+      paintFeed();
+      if (profile?.avatar_path && !avatarUrl) void loadGroup('avatar', () => signedAvatarUrl(profile.avatar_path), avatar => {
+        if (store.value.profile?.avatar_path === profile.avatar_path && avatar) {
+          store.value.profile.avatarUrl = avatar;
+          renderProfile();
+        }
+      });
+    }),
+    load('records', loadReadingRecords, rows => { store.value.readingRecords = rows; }),
+    load('taste', loadTasteProfile, rows => { store.value.tasteProfile = rows; }),
+    tab === 'stats' && load('time', loadReadingTimeSessions, rows => { store.value.readingTimeSessions = rows; }),
+    tab === 'history' && load('history', loadReadingHistory, rows => { store.value.readingHistory = rows; })
+  ]);
+}
+
+function invalidateData({ persistent = false, bookId = null } = {}) {
+  dataRevision += 1;
+  dataLoad = collectionRefresh = null;
+  pendingGroups.clear();
+  loadedGroups.clear();
+  clearRequestDedupe();
+  clearInflightRequests();
+  clearSeriesCatalogue();
+  queueReadVersion += 1;
+  if (!persistent) return;
+  for (const key of ['library', 'queue', 'chapters', 'journeys', 'recommendations']) presentationCache?.remove(key);
+  if (bookId) {
+    presentationCache?.remove(`book:${bookId}`);
+    presentationCache?.remove(`related:${bookId}`);
+  }
+  else presentationCache?.clearBooks();
+}
+
+function syncLibraryStatus(status) {
+  store.value.librarySync = status;
+  const slot = app.querySelector('[data-library-sync]');
+  if (!slot) return;
+  slot.hidden = !status;
+  slot.textContent = status;
+}
+
+async function loadSnapshot({ invalidate = false, retry = false } = {}) {
   if (!store.value.session) { diagnostics.event('snapshot_load_skipped', { reason: 'no_session' }); return; }
+  if (invalidate) invalidateData({ persistent: true });
   if (dataLoad) { diagnostics.event('request_deduped', { request_key: 'app-library-snapshot' }); return dataLoad; }
   const started = performance.now();
   diagnostics.event('snapshot_load_start');
-  const snapshotUser = store.value.session.user.id;
   const generation = sessionGeneration;
-  const readingRevision = readingDataRevision;
-  const snapshotQueueGeneration = queueGeneration;
-  const snapshotDuringEdit = Boolean(queueEdit);
-  const pending = refreshLibrary().then(snapshot => {
-    if (generation !== sessionGeneration || store.value.session?.user?.id !== snapshotUser) return snapshot;
-    const { upNext, ...library } = snapshot;
-    store.update(library);
-    snapshotReadingRevision = readingRevision;
-    if (snapshotDuringEdit || queueEdit || snapshotQueueGeneration !== queueGeneration) {
-      queueNeedsRead = true;
-      void reconcileUpNext();
-    } else if (upNext) {
-      queueReadVersion += 1;
-      setUpNext(upNext);
-    }
-    syncQueueControls();
+  const revision = dataRevision;
+  const current = () => generation === sessionGeneration && revision === dataRevision;
+  const pending = loadLibraryBooks().catch(error => {
+    if (retry && current() && navigator.onLine) return loadLibraryBooks();
+    throw error;
+  }).then(books => {
+    if (!current()) return false;
+    const changed = !libraryLoaded || JSON.stringify(store.value.books) !== JSON.stringify(books);
+    if (changed) store.value.books = books;
     libraryLoaded = true;
+    lastLibraryValidation = Date.now();
+    libraryIsCached = false;
     libraryLoadError = null;
-    diagnostics.event('snapshot_load_complete', { duration_ms: Math.round(performance.now() - started), book_count: snapshot.books.length });
-    return snapshot;
+    syncLibraryStatus('');
+    presentationCache?.write('library', books);
+    syncQueueControls();
+    diagnostics.event('snapshot_load_complete', { duration_ms: Math.round(performance.now() - started), book_count: books.length });
+    return changed;
   }).catch(error => {
-    if (generation === sessionGeneration && !libraryLoaded) libraryLoadError = error.message || 'Check your connection and retry.';
-    diagnostics.event('snapshot_load_failed', { duration_ms: Math.round(performance.now() - started), name: error?.name, message: error?.message });
+    if (current()) {
+      if (!libraryLoaded) libraryLoadError = 'Check your connection and retry.';
+      else syncLibraryStatus('Showing saved library data. Pull to refresh when connected.');
+    }
+    diagnostics.event('snapshot_load_failed', { duration_ms: Math.round(performance.now() - started), name: error?.name });
     throw error;
   }).finally(() => { if (dataLoad === pending) dataLoad = null; });
   dataLoad = pending;
   return pending;
 }
 
-async function refresh({ quiet = false, scope = 'library', bookId = null } = {}) {
+async function refresh({ quiet = false, scope = 'library', bookId = null, mutated = false } = {}) {
   const routeAtStart = { ...store.value.route };
+  if (!store.value.session) return;
+  if (mutated) {
+    dirtyBooks.add(scope === 'book' ? bookId : null);
+    if (dirtyBooks.has(null) || dirtyBooks.size > 1 || !libraryLoaded) scope = 'library';
+    invalidateData({ persistent: true, bookId: scope === 'book' ? bookId : null });
+  }
+  else clearInflightRequests();
+  const generation = sessionGeneration;
+  const revision = dataRevision;
+  const current = () => generation === sessionGeneration && revision === dataRevision;
   const started = performance.now();
   diagnostics.event('refresh_start', { scope, book_id: bookId, route: routeAtStart.name });
   try {
-    if (scope === 'book' && routeAtStart.name === 'book' && routeAtStart.bookId === bookId) {
-      readingDataRevision += 1;
+    if (scope === 'book' && bookId && (routeAtStart.name !== 'book' || routeAtStart.bookId !== bookId)) {
+      const book = await loadLibraryBookSummary(bookId);
+      if (!current()) return;
+      if (book) {
+        const exists = store.value.books.some(item => item.id === bookId);
+        store.value.books = exists ? store.value.books.map(item => item.id === bookId ? book : item)
+          : [...store.value.books, book].sort((left, right) => left.title.localeCompare(right.title));
+        if (libraryLoaded) presentationCache?.write('library', store.value.books);
+      }
+      dirtyBooks.delete(bookId);
+      repaintData(['home', 'library', 'wishlist', 'profile']);
+      void loadChapters();
+      void loadJourneySummaries();
+      void synchroniseQueue();
+    } else if (scope === 'book' && bookId) {
       const before = detailFingerprint(store.value.detail);
       clearRequestDedupe();
       const detail = await loadBookDetail(bookId, quiet ? store.value.collectionData?.thematicPaths : []);
-      if (!sameRoute(store.value.route, routeAtStart)) { diagnostics.event('refresh_skipped', { reason: 'route_changed', scope }); return; }
-      store.value.detail = detail;
-      if (detail.book && !detail.external) store.value.books = store.value.books.map(book => book.id === bookId ? detail.book : book);
-      if (before !== detailFingerprint(detail)) { diagnostics.event('snapshot_changed', { scope: 'book', book_id: bookId }); await renderRoute(routeAtStart, { mode: 'refresh', detail }); }
+      if (!current()) return;
+      dirtyBooks.delete(bookId);
+      if (detail.book && !detail.external) {
+        store.value.books = store.value.books.map(book => book.id === bookId ? detail.book : book);
+        if (libraryLoaded) presentationCache?.write('library', store.value.books);
+      }
+      if (detail.book) presentationCache?.write(`book:${bookId}`, detail);
+      if (sameRoute(store.value.route, { name: 'book', bookId }) && before !== detailFingerprint(detail)) { diagnostics.event('snapshot_changed', { scope: 'book', book_id: bookId }); await renderRoute(store.value.route, { mode: 'refresh', detail }); }
       else diagnostics.event('snapshot_unchanged', { scope: 'book', book_id: bookId });
+      if (mutated) {
+        void loadChapters();
+        void loadJourneySummaries();
+        void synchroniseQueue();
+        repaintData(['home', 'library', 'wishlist']);
+      }
     } else {
-      const before = snapshotFingerprint({ ...store.value, upNext: [] });
-      await loadSnapshot();
-      if (!sameRoute(store.value.route, routeAtStart)) { diagnostics.event('refresh_skipped', { reason: 'route_changed', scope }); return; }
-      if (before !== snapshotFingerprint({ ...store.value, upNext: [] })) { diagnostics.event('snapshot_changed', { scope: 'library' }); await renderRoute(routeAtStart, { mode: 'refresh' }); }
+      const changed = await loadSnapshot();
+      if (!current()) return;
+      dirtyBooks.clear();
+      const route = store.value.route;
+      if (route.name === 'home' || mutated) { void loadChapters(); void synchroniseQueue(); }
+      if (route.name === 'home' || collectionRoute(route) || mutated) void loadJourneySummaries();
+      if (route.name === 'home' || route.name === 'recommendations' || collectionRoute(route)) void loadRecommendationGroup();
+      if (collectionRoute(route)) void refreshCollections();
+      if (route.name === 'profile') void loadProfileGroups({ force: !quiet });
+      if (changed || libraryLoadError || route.name === 'book' || route.name === 'journey') { diagnostics.event('snapshot_changed', { scope: 'library' }); await renderRoute(route, { mode: 'refresh' }); }
       else {
         diagnostics.event('snapshot_unchanged', { scope: 'library' });
-        if (routeAtStart.name === 'profile') void refreshActivity({ background: true });
+        if (route.name === 'profile') void refreshActivity({ background: true });
       }
     }
     diagnostics.event('refresh_complete', { scope, duration_ms: Math.round(performance.now() - started) });
     if (!quiet) toast('Library refreshed.');
-  } catch (error) { diagnostics.event('refresh_failed', { scope, duration_ms: Math.round(performance.now() - started), name: error?.name, message: error?.message }); toast(error.message || 'Could not refresh library', true); }
+  } catch (error) {
+    if (!current()) return;
+    diagnostics.event('refresh_failed', { scope, duration_ms: Math.round(performance.now() - started), name: error?.name });
+    toast(error.message || 'Could not refresh library', true);
+  }
 }
 
 const PULL_REFRESH_THRESHOLD = 64;
@@ -784,6 +1154,7 @@ function confirmJourneyOrder(warnings, proceed) {
   dialog.querySelector('[data-close]').focus({preventScroll:true});
   dialog.querySelector('[data-accept-order-risk]').addEventListener('click',()=>{
     closeModal();
+    document.querySelector('.sidebar-backdrop')?.remove();
     void proceed();
   });
 }
@@ -806,11 +1177,12 @@ async function mutateJourney(button, operation) {
     if(outcome.status==='position_protected') { toast('That position belongs to a pinned, current or completed book.',true); return; }
     if(outcome.status==='dependency_blocked') { toast('The reading order has changed. Review the prerequisite before accepting.',true); return; }
     if(outcome.status==='entry_limit') { toast('This journey has reached its limit for upcoming books.',true); return; }
-    if(outcome.path) void readThematicPaths().then(async thematicPaths => {
-      if(sessionGeneration!==generation || !thematicPaths || !store.value.collectionData) return;
-      store.value.collectionData.thematicPaths=thematicPaths;
-      if(store.value.route.name==='home') await renderRoute(store.value.route,{mode:'refresh'});
-    }).catch(()=>{});
+    if(outcome.path) {
+      invalidateData();
+      presentationCache?.remove('journeys');
+      presentationCache?.clearBooks();
+      void loadJourneySummaries();
+    }
     if(sameRoute(route,store.value.route)) await renderRoute(route,{mode:'refresh',detail:outcome.path});
     if(outcome.path && sameRoute(route,store.value.route)) {
       if(button.dataset.journeyEntry) {
@@ -834,12 +1206,14 @@ async function mutateJourney(button, operation) {
 async function wishlistRecommendation(button) {
   const detail = store.value.detail;
   if (!detail?.external || !detail.book || button.disabled) return;
+  const generation = sessionGeneration;
   button.disabled = true;
   try {
     const recommendationId = detail.recommendation?.recommendation_id;
     let bookId = detail.book.id;
     if (recommendationId) await rpc('recommendation_add_to_wishlist', { p_recommendation_id: recommendationId });
     else bookId = (await addThematicBookToWishlist(detail.book)).book_id;
+    if (generation !== sessionGeneration) return;
     toast('Added to Wishlist.');
     if (bookId && bookId !== detail.routeBookId && store.value.route.bookId === detail.routeBookId) {
       navigate({ name: 'book', bookId }, { replace: true, preserveReturn: true });
@@ -863,6 +1237,7 @@ function openAvatarMenu() {
 }
 
 function openProfileEditor() {
+  const generation = sessionGeneration;
   const profile = store.value.profile || {};
   const metadata = store.value.session?.user?.user_metadata || {};
   const root = showModal(profileEditMarkup(profile, metadata), 'profile-edit-backdrop');
@@ -878,10 +1253,14 @@ function openProfileEditor() {
         handle: form.elements.handle.value,
         shortBio: form.elements['short-bio'].value
       });
+      if (sessionGeneration !== generation) return;
+      invalidateData();
       store.value.profile = { ...store.value.profile, ...saved };
       closeModal();
-      paint(profileView(store.value), { preserveScroll: window.scrollY, reuseCovers: true });
-      await refresh({ quiet: true });
+      if (store.value.route.name === 'profile') {
+        paint(profileView(store.value), { preserveScroll: window.scrollY, reuseCovers: true });
+        void loadProfileGroups();
+      }
       toast('Profile updated.');
     } catch (error) {
       toast(error.message || 'Could not update profile.', true);
@@ -946,7 +1325,7 @@ app.addEventListener('click', async event => {
       if(!entry?.book || entry.book.overall_status) return null;
       const result=await addThematicBookToWishlist(entry.book);
       toast(result.already_in_library?'This book is already in your Library.':'Added to Wishlist.');
-      await loadSnapshot();
+      await loadSnapshot({ invalidate: true });
       return {};
     });
     return;
@@ -969,7 +1348,7 @@ app.addEventListener('click', async event => {
     await renderRoute({...routeAtStart},{mode:'refresh'});
     try {
       const result=await addCatalogueToWishlist(work);
-      await loadSnapshot();
+      await loadSnapshot({ invalidate: true });
       if(store.value.session?.user?.id!==userId) return;
       toast(result.already_in_library?'This book is already in your Library.':'Added to Wishlist.');
       if(sameRoute(routeAtStart,store.value.route)&&routeAtStart.name==='book') {
@@ -1004,13 +1383,14 @@ app.addEventListener('click', async event => {
   const mode=target.closest('[data-collection-mode]');
   if(mode) { store.value.collectionMode=mode.dataset.collectionMode;store.value.pathDraft=null;store.value.pathError=null;paint(collectionDetailView(store.value),{preserveScroll:window.scrollY});return; }
   if(target.closest('[data-collections-retry]')) {
-    const userId=store.value.session?.user?.id;
+    const generation = sessionGeneration;
     store.value.collectionsLoading=true;
     await renderRoute({...store.value.route},{mode:'refresh'});
-    const data=await loadCollectionData();
-    if(store.value.session?.user?.id!==userId) return;
-    store.value.collectionData=data;store.value.collectionsLoading=false;
-    await renderRoute({...store.value.route},{mode:'refresh'});return;
+    await Promise.all([refreshCollections({ repaint: false }), loadJourneySummaries({ repaint: false })]);
+    if (generation !== sessionGeneration) return;
+    store.value.collectionsLoading=false;
+    if (collectionRoute(store.value.route)) await renderRoute({...store.value.route},{mode:'refresh'});
+    return;
   }
   if(target.closest('[data-path-edit]')) {
     const collection=buildCollections(store.value).find(c=>c.key===store.value.route.collectionKey);
@@ -1032,11 +1412,12 @@ app.addEventListener('click', async event => {
     store.value.pathSaving=true;store.value.pathError=null;paint(collectionDetailView(store.value),{preserveScroll:window.scrollY});
     try {
       await saveReadingPath(draft.collectionKey,draft.works);
-      const data=await loadCollectionData();
       if(store.value.session?.user?.id!==userId) return;
-      store.value.collectionData=data;store.value.pathDraft=null;
+      invalidateData();
+      store.value.pathSaving=false;store.value.pathDraft=null;
+      await refreshCollections({ repaint: false });
     } catch(error) { if(store.value.session?.user?.id===userId) store.value.pathError=error.message || 'Could not save reading path.'; }
-    finally {store.value.pathSaving=false;if(store.value.route.name==='collection'&&store.value.route.collectionKey===draft.collectionKey&&store.value.session?.user?.id===userId) paint(collectionDetailView(store.value),{preserveScroll:window.scrollY});}
+    finally {if(store.value.session?.user?.id===userId) {store.value.pathSaving=false;if(store.value.route.name==='collection'&&store.value.route.collectionKey===draft.collectionKey) paint(collectionDetailView(store.value),{preserveScroll:window.scrollY});}}
     return;
   }
   if (handleFeedDisclosure(target)) return;
@@ -1046,8 +1427,11 @@ app.addEventListener('click', async event => {
   if (target.closest('[data-feed-retry]')) { await refreshActivity(); return; }
   const identityButton = target.closest('[data-identity-edit],[data-library-name-edit]');
   if (identityButton) {
+    const generation = sessionGeneration;
     editProfileIdentity(identityButton, store.value.profile, store.value.session?.user?.user_metadata, async values => {
       const saved = await updateReaderProfile(values);
+      if (sessionGeneration !== generation) return;
+      invalidateData();
       store.value.profile = { ...store.value.profile, ...saved };
       if (store.value.route.name === 'profile') {
         paint(profileView(store.value), { preserveScroll: window.scrollY, reuseCovers: true });
@@ -1081,7 +1465,7 @@ app.addEventListener('click', async event => {
     const root = showModal(sessionBookPickerMarkup(store.value.books));
     attachSessionBookPicker(root, { select: async bookId => {
       const result = await controlTimeSession(id, 'change', bookId);
-      closeModal(); await loadSnapshot();
+      closeModal(); await loadSnapshot({ invalidate: true });
       router.navigate({ name: result.ended_at ? 'reading-session-finish' : 'reading-session-active', sessionId: id }, { replace: true });
     } });
     return;
@@ -1120,6 +1504,7 @@ app.addEventListener('click', async event => {
     store.value.profileTab = profileTab.dataset.profileTab;
     paint(profileView(store.value), { preserveScroll: window.scrollY, reuseCovers: true });
     app.querySelector(`[data-profile-tab="${store.value.profileTab}"]`)?.focus();
+    void loadProfileGroups();
     if (store.value.profileTab === 'feed') void refreshActivity({ background: store.value.activityFeed.loaded });
     return;
   }
@@ -1128,10 +1513,12 @@ app.addEventListener('click', async event => {
     const generation = sessionGeneration;
     retryLibrary.disabled = true;
     try {
-      await loadSnapshot();
-      if (generation === sessionGeneration) await renderRoute(parseRoute(), { mode: 'refresh' });
+      await refresh({ quiet: true });
+      if (generation === sessionGeneration && store.value.route.name === 'recommendations') await loadRecommendationGroup();
     } catch {
       if (generation === sessionGeneration) paint(errorView(libraryLoadError, { retryLibrary: true }));
+    } finally {
+      retryLibrary.disabled = false;
     }
     return;
   }
@@ -1205,8 +1592,12 @@ app.addEventListener('change', async event => {
   if (avatar) avatar.disabled = true;
   if (label) label.textContent = 'UPLOADING…';
   try {
+    const generation = sessionGeneration;
     await uploadProfileAvatar(file);
-    await refresh({ quiet: true });
+    if (generation !== sessionGeneration) return;
+    invalidateData();
+    if (store.value.profile) store.value.profile.avatarUrl = null;
+    await loadProfileGroups();
     toast('Profile photo updated.');
   } catch (error) {
     toast(error.message || 'Could not upload profile photo.', true);
@@ -1268,7 +1659,7 @@ app.addEventListener('submit', async event => {
       if (!form.elements.page.value || !Number.isInteger(page) || page < 0) throw new Error('Enter a non-negative current page.');
       await setTimeSessionKind(form.dataset.sessionId, form.elements.kind.value);
       const result = await finishTimeSession(form.dataset.sessionId, page);
-      await loadSnapshot();
+      await loadSnapshot({ invalidate: true });
       router.navigate({ name: 'book', bookId: result.book_id }, { replace: true });
     } catch (error) { form.querySelector('[data-nfc-error]').textContent = error.message || 'Could not save page.'; button.disabled = false; }
     return;
@@ -1340,7 +1731,21 @@ function openAppearanceEditor() {
     if (target.matches('[data-appearance-reset-section]')) { if (section === 'labels') { draft.copyOverrides = {}; previewCopy(); } else { draft = sectionReset(draft, theme, section); previewAppearance(); } repaint(); return; }
     if (target.matches('[data-appearance-reset-theme]')) { if (!confirm('Reset this theme to its canonical appearance?')) return; draft = themeReset(draft, theme); previewAppearance(); repaint(); return; }
     if (target.dataset.copyResetSection) { draft = copySectionReset(draft, target.dataset.copyResetSection); previewCopy(); repaint(); return; }
-    if (target.matches('[data-appearance-save]')) { try { const committed = await saveRemotePreferences(supabase, store.value.session.user.id, draft); preferences = committed; saved = normalisePreferences(committed); draft = normalisePreferences(committed); cachePreferences(committed); previewAppearance(); toast('Appearance saved.'); repaint(); } catch (error) { toast(error.message || 'Could not save appearance.', true); } }
+    if (target.matches('[data-appearance-save]')) {
+      const generation = sessionGeneration;
+      const revision = ++preferenceRevision;
+      try {
+        const committed = await saveRemotePreferences(supabase, store.value.session.user.id, draft);
+        if (generation !== sessionGeneration || revision !== preferenceRevision) return;
+        preferences = committed;
+        saved = normalisePreferences(committed);
+        draft = normalisePreferences(committed);
+        presentationCache?.write('appearance', committed);
+        previewAppearance();
+        toast('Appearance saved.');
+        repaint();
+      } catch (error) { if (generation === sessionGeneration) toast(error.message || 'Could not save appearance.', true); }
+    }
   });
   modal.addEventListener('input', event => {
     const input = event.target; const key = input.dataset.pref; const copyKey = input.dataset.copyKey;
@@ -1446,26 +1851,104 @@ function openMenu() {
 
 window.addEventListener('reading-room:refresh', event => refresh({
   quiet: true,
+  mutated: true,
   scope: event.detail?.scope || (store.value.route.name === 'book' ? 'book' : 'library'),
   bookId: event.detail?.bookId || (store.value.route.name === 'book' ? store.value.route.bookId : null)
 }));
 
-let nfcStartingUp = true;
 const checkNfcLifecycle = createNfcLifecycleCheck({
   load: () => loadNfcDestination(parseRoute().name === 'home'),
   allowed: () => Boolean(store.value.session) && document.visibilityState !== 'hidden'
     && ['home','reading-session-active','reading-session-choose'].includes(parseRoute().name),
-  identity: () => store.value.session?.user?.id,
+  identity: () => store.value.session ? sessionGeneration : null,
   navigate: target => {
     if (sameRoute(parseRoute(), target)) return;
-    diagnostics.event('nfc_session_redirect', { session_id: target.sessionId, source: nfcStartingUp ? 'startup' : 'resume' });
-    if (nfcStartingUp) history.replaceState(null, '', routeHash(target));
-    else router.navigate(target, { replace: true });
+    diagnostics.event('nfc_session_redirect', { session_id: target.sessionId, source: startupNfcRecovery ? 'startup' : 'resume' });
+    router.navigate(target, { replace: true });
   },
   onError: error => diagnostics.event('nfc_session_redirect_failed', { name: error?.name, message: error?.message })
 });
-async function redirectPendingNfcOnStartup() { await checkNfcLifecycle({ force: true }); nfcStartingUp = false; }
 async function redirectPendingNfcOnResume() { await checkNfcLifecycle(); }
+
+function restorePresentation(session) {
+  presentationCache = createPresentationCache(session.user.id, window.localStorage);
+  const books = readPresentation('library', value => validRows(value, validBookCard));
+  const chapters = readPresentation('chapters', value => validRows(value, row => typeof row.id === 'string'));
+  const queue = readPresentation('queue', value => validRows(value, validBookCard));
+  const paths = readPresentation('journeys', value => validRows(value, path =>
+    typeof path.id === 'string' && typeof path.title === 'string' && typeof path.state === 'string' &&
+    (!path.timeline || validRows(path.timeline.entries, entry => Boolean(entry.book)))));
+  const recommendations = readPresentation('recommendations', value =>
+    validRows(value?.recommendations, row => typeof row.book_id === 'string') && validRows(value?.aiRecommendations, validBookCard));
+  if (books) {
+    store.value.books = books;
+    libraryLoaded = libraryIsCached = true;
+    syncLibraryStatus(navigator.onLine ? 'Synchronising saved library…' : 'Showing saved library while offline.');
+  }
+  if (chapters) store.value.chapters = chapters;
+  if (queue) store.update({ upNext: queue, queueStatus: 'cached' });
+  if (paths) store.value.collectionData = { thematicPaths: paths };
+  if (recommendations) store.update({ ...recommendations, recommendationsStatus: 'cached' });
+  const savedPreferences = readPresentation('appearance', value => Boolean(value?.appearanceOverrides));
+  if (savedPreferences) preferences = normalisePreferences(savedPreferences);
+  applyPreferences(preferences);
+}
+
+async function syncPreferences(session) {
+  const generation = sessionGeneration;
+  const revision = preferenceRevision;
+  const started = performance.now();
+  let outcome = 'complete';
+  try {
+    const remote = await loadRemotePreferences(supabase, session.user.id);
+    if (!remote || generation !== sessionGeneration || revision !== preferenceRevision) return;
+    if (document.querySelector('.appearance-editor')) return;
+    const changed = !preferenceStatesEqual(preferences, remote);
+    preferences = remote;
+    applyPreferences(preferences);
+    presentationCache?.write('appearance', preferences);
+    if (changed) repaintData(['home', 'library', 'wishlist', 'profile', 'recommendations', 'collections', 'collection']);
+  } catch { outcome = 'unavailable'; }
+  finally { diagnostics.event('preference_sync', { outcome, duration_ms: Math.round(performance.now() - started) }); }
+}
+
+function bootstrapSession(session, { start = false } = {}) {
+  restorePresentation(session);
+  const generation = sessionGeneration;
+  const revision = dataRevision;
+  const route = parseRoute();
+  const cached = libraryIsCached;
+  diagnostics.event('auth_bootstrap_started', { cached });
+  const nfcStarted = performance.now();
+  const nfc = checkNfcLifecycle({ force: true }).finally(() => {
+    if (startupNfcRecovery === nfc) startupNfcRecovery = null;
+    diagnostics.event('nfc_recovery_settled', { duration_ms: Math.round(performance.now() - nfcStarted) });
+  });
+  startupNfcRecovery = nfc;
+  const initialBooks = loadSnapshot({ retry: true });
+  void syncPreferences(session);
+  if (route.name === 'home') {
+    void loadChapters();
+    void loadJourneySummaries();
+    void synchroniseQueue();
+  }
+  if (start) router.start();
+  else void renderRoute(route, { mode: 'startup' });
+  const apply = changed => {
+    if (generation !== sessionGeneration || revision !== dataRevision) return;
+    if (changed || !libraryLoaded) {
+      const current = store.value.route;
+      if (['home', 'library', 'wishlist', 'profile'].includes(current.name) && app.dataset.routeView === 'loading' && sameRoute(route, current)) {
+        void renderRoute(current, { mode: 'startup' });
+      } else if (!collectionRoute(current) || loadedGroups.has('catalogue')) {
+        repaintData(['home', 'library', 'wishlist', 'profile', 'collections', 'collection']);
+      }
+    }
+    if (['home', 'recommendations'].includes(store.value.route.name)) void loadRecommendationGroup();
+    diagnostics.event('auth_bootstrap_complete', { cached, has_library: libraryLoaded });
+  };
+  void initialBooks.then(apply, () => apply(false));
+}
 
 async function init() {
   diagnostics.event('app_init_start');
@@ -1474,89 +1957,52 @@ async function init() {
     restoreY: context.restoreY
   }), diagnostics);
   diagnostics.event('auth_get_session_start');
+  const authStarted = performance.now();
   const { data: { session } } = await supabase.auth.getSession();
-  diagnostics.event('auth_get_session_complete', { has_session: Boolean(session) });
+  diagnostics.event('auth_get_session_complete', { has_session: Boolean(session), duration_ms: Math.round(performance.now() - authStarted) });
   store.value.session = session;
-  if (diagnostics.isEnabled()) await diagnostics.setUserId(session?.user?.id);
-  if (session) {
-    diagnostics.event('auth_bootstrap_started', { same_user: true });
-    try {
-      const remotePreferences = await loadRemotePreferences(supabase, session.user.id);
-      if (remotePreferences) { preferences = remotePreferences; applyPreferences(preferences); cachePreferences(preferences); }
-    } catch (error) { console.info('[Reading Room] preference sync deferred:', error?.message || error); }
-    // Settle the one automatic recovery before exposing a manual Retry button.
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try { await loadSnapshot(); break; }
-      catch { /* loadSnapshot retains the error for the startup route. */ }
-    }
-    diagnostics.event('auth_bootstrap_complete', { has_library: libraryLoaded });
-  } else diagnostics.event('auth_bootstrap_skipped', { reason: 'no_session' });
-  await redirectPendingNfcOnStartup();
-  router.start();
+  if (diagnostics.isEnabled()) void diagnostics.setUserId(session?.user?.id).catch(() => {});
   supabase.auth.onAuthStateChange((authEvent, nextSession) => {
     // Supabase holds its auth lock while notifying listeners.
     window.setTimeout(() => void handleAuthStateChange(authEvent, nextSession), 0);
   });
+  if (session) bootstrapSession(session, { start: true });
+  else router.start();
   async function handleAuthStateChange(authEvent, nextSession) {
     const previousUserId = store.value.session?.user?.id || null;
     const nextUserId = nextSession?.user?.id || null;
     diagnostics.event('auth_state_change', { event_name: authEvent, previous_user_equals_new: previousUserId === nextUserId, had_user: Boolean(previousUserId), has_user: Boolean(nextUserId) });
-    // Startup already handled this session, including its bounded recovery.
-    if (authEvent === 'INITIAL_SESSION' && previousUserId === nextUserId) return;
-    if (nextUserId && previousUserId === nextUserId && libraryLoadError && !libraryLoaded) {
-      store.value.session = nextSession;
-      return;
-    }
-    const enteringSession = !store.value.session && Boolean(nextSession);
     store.value.session = nextSession;
-    if (previousUserId !== nextUserId) {
-      sessionGeneration += 1;
-      dataLoad = null;
-      collectionRefresh = null;
-      journeyRequest = journeyMutation = journeyDetail = null;
-      clearRequestDedupe();
-      clearInflightRequests();
-      store.beginRender();
-      closeModal();
-      queueManager = queueEdit = null;
-      queueGeneration += 1;
-      queueNeedsRead = false;
-      disposeSessionDisplay?.(); disposeSessionDisplay = null;
-      libraryLoaded = false;
-      libraryLoadError = null;
-      readingDataRevision = snapshotReadingRevision = 0;
-      sessionBootstrapUser = null;
-      activityLoadVersion += 1;
-      store.update({ collectionData: null, pathDraft: null, pathError: null, pathSaving: false, collectionQuery: '', showAuthorCollections: false, collectionAddingKey: null, collectionAddError: null, books: [], recommendations: [], aiRecommendations: [], upNext: [], chapters: [], profile: null, tasteProfile: [], readingHistory: [], readingRecords: null, readingTimeSessions: null, detail: null, profileTab: 'feed', activityFeed: { events: [], loading: false, loaded: false, filter: 'all', cursor: null, hasMore: false, error: null } });
-      if (previousUserId && nextSession) paint(chrome('<p role="status">Loading your library…</p>', 'home'));
-    }
-    const generation = sessionGeneration;
-    if (diagnostics.isEnabled()) await diagnostics.setUserId(nextUserId);
-    if (generation !== sessionGeneration) return;
+    if (previousUserId === nextUserId) return;
+    sessionGeneration += 1;
+    invalidateData();
+    if (previousUserId) presentationCache?.clear();
+    presentationCache = null;
+    homeCovers = null;
+    homeShelfPositions.clear();
+    visibleRouteMeasurement = null;
+    journeyRequest = journeyMutation = journeyDetail = null;
+    store.beginRender();
+    closeModal();
+    queueManager = queueEdit = null;
+    queueGeneration += 1;
+    queueNeedsRead = false;
+    disposeSessionDisplay?.(); disposeSessionDisplay = null;
+    libraryLoaded = libraryIsCached = false;
+    lastLibraryValidation = 0;
+    dirtyBooks.clear();
+    libraryLoadError = null;
+    activityLoadVersion += 1;
+    store.update({ collectionData: null, pathDraft: null, pathError: null, pathSaving: false, collectionQuery: '', collectionsLoading: false, showAuthorCollections: false, collectionAddingKey: null, collectionAddError: null, books: [], recommendations: [], aiRecommendations: [], recommendationsStatus: null, queueStatus: null, librarySync: '', upNext: [], chapters: [], profile: null, profileDataStatus: {}, tasteProfile: [], readingHistory: [], readingRecords: null, readingTimeSessions: null, detail: null, profileTab: 'feed', activityFeed: { events: [], loading: false, loaded: false, filter: 'all', cursor: null, hasMore: false, error: null } });
+    preferences = normalisePreferences({});
+    applyPreferences(preferences);
+    if (diagnostics.isEnabled()) void diagnostics.setUserId(nextUserId).catch(() => {});
     if (!nextSession) {
       paint(authView(store.value.authMode));
       return;
     }
-    if (previousUserId !== nextUserId || !libraryLoaded) {
-      if (sessionBootstrapUser === nextUserId) { diagnostics.event('auth_bootstrap_skipped', { reason: 'already_in_progress' }); return; }
-      sessionBootstrapUser = nextUserId;
-      diagnostics.event('auth_bootstrap_started', { entering_session: enteringSession, same_user: previousUserId === nextUserId });
-      try {
-        try {
-          const remotePreferences = await loadRemotePreferences(supabase, nextUserId);
-          if (generation !== sessionGeneration) return;
-          if (remotePreferences) { preferences = remotePreferences; applyPreferences(preferences); cachePreferences(preferences); }
-        } catch (error) { console.info('[Reading Room] preference sync deferred:', error?.message || error); }
-        if (generation !== sessionGeneration) return;
-        await loadSnapshot();
-        if (generation !== sessionGeneration) return;
-        await checkNfcLifecycle({ force: true });
-        if (generation !== sessionGeneration) return;
-        await renderRoute({ ...parseRoute() }, { mode: enteringSession ? 'startup' : 'refresh' });
-        diagnostics.event('auth_bootstrap_complete', { entering_session: enteringSession });
-      } catch (error) { if (generation === sessionGeneration) { diagnostics.event('auth_bootstrap_failed', { name: error?.name, message: error?.message }); paint(errorView(libraryLoadError || error.message, { retryLibrary: !libraryLoaded })); } }
-      finally { if (generation === sessionGeneration) sessionBootstrapUser = null; }
-    }
+    paint(chrome('<p role="status">Loading your library…</p>', 'home'));
+    bootstrapSession(nextSession);
   }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(registration => {
     serviceWorkerRegistration = registration;
@@ -1566,11 +2012,23 @@ async function init() {
     if (document.visibilityState === 'visible') {
       void redirectPendingNfcOnResume();
       if (store.value.route.name === 'profile') void refresh({ quiet: true });
-      else if(['collections','collection','book'].includes(store.value.route.name)) void refreshCollections();
+      else if (store.value.route.name === 'home' && Date.now() - lastLibraryValidation > 30_000) void refresh({ quiet: true });
+      else if (collectionRoute(store.value.route)) { void refreshCollections(); void loadJourneySummaries(); }
       else if(store.value.route.name==='journey') void refreshJourney();
     }
   });
   window.addEventListener('focus', () => { void redirectPendingNfcOnResume(); });
+  window.addEventListener('online', async () => {
+    void redirectPendingNfcOnResume();
+    const generation = sessionGeneration;
+    const pending = dataLoad;
+    if (pending) {
+      try { await pending; } catch {}
+      if (sessionGeneration !== generation) return;
+    }
+    void refresh({ quiet: true });
+  });
+  window.addEventListener('offline', () => { if (libraryLoaded) syncLibraryStatus('Showing saved library while offline.'); });
   diagnostics.event('app_init_complete');
 }
 

@@ -331,23 +331,32 @@ for (const theme of ['reading-room','dark']) {
     await page.getByRole('button',{name:'Read in my order'}).click();
     await expect(page.getByRole('button',{name:'Acknowledge reading order'})).toHaveCount(0);
     expect(calls.some(call=>call.name==='change_thematic_path' && call.args.p_action==='acknowledge')).toBe(true);
+    const homeReads = () => Promise.all(['recommendations', 'v_ai_recommendations', 'refresh_up_next'].map(endpoint =>
+      page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/' + endpoint) && response.ok())));
+    const returning = homeReads();
     await page.getByRole('navigation',{name:'Main navigation'}).locator('[data-route="home"]').click();
     await expect(home).toBeVisible();
+    await returning;
     journey.timeline.outside_current=true;
     entries[2].book.reading_state='completed';
     entries[2].book.completed=true;
     entries[5].book.compatibility=8.4;
+    const restarting = homeReads();
     await page.reload();
     await expect(home.getByText('You’re currently reading outside this journey.')).toBeVisible();
     await expect(home.locator('[data-timeline-focal]')).toContainText('The Lost City of Z');
     await expect(stop('Tyrannosaur Canyon').getByText('8.4/10 compatibility')).toHaveCount(1);
+    await restarting;
     expect(errors).toEqual([]);
   });
 }
 
-test('real app refreshes before queue load, shows five and manages all reserves', async ({ page }) => {
+test('real app shows the committed queue, reconciles after the planner and manages all reserves', async ({ page }) => {
   const { calls } = await plannerApp(page);
-  expect(calls.findIndex(c => c.name === 'refresh_up_next')).toBeLessThan(calls.findIndex(c => c.name === 'queue_read'));
+  await expect.poll(() => calls.filter(c => c.name === 'queue_read').length).toBe(2);
+  const planner = calls.findIndex(c => c.name === 'refresh_up_next');
+  expect(planner).toBeGreaterThan(calls.findIndex(c => c.name === 'queue_read'));
+  expect(planner).toBeLessThan(calls.findLastIndex(c => c.name === 'queue_read'));
   expect(calls.find(c => c.name === 'refresh_up_next').args.p_force).toBe(false);
   await expect(page.getByRole('heading', { name: 'On order', exact: true })).toBeVisible();
   await page.locator('[data-manage-upnext]').click();
@@ -501,7 +510,7 @@ test('real manager reorders, locks, unlocks, adds and removes in one modal', asy
   await expect(dialog.locator('[data-queue-id="queue-10"]')).toContainText('Your pinned choice');
   await expect(selector.locator(`option[value="${books[9].id}"]`)).toHaveCount(0);
   await expect(page.locator('#toast')).toContainText('position 9');
-  expect(calls.filter(c => c.name === 'library_read' || c.name === 'queue_read')).toHaveLength(2);
+  expect(calls.filter(c => c.name === 'library_read' || c.name === 'queue_read')).toHaveLength(3);
   expect(await currentHeading.evaluate(node => node.isConnected)).toBe(true);
   await dialog.getByRole('button', { name: 'Done' }).scrollIntoViewIfNeeded();
   await page.screenshot({ animations: 'disabled', path: `output/playwright/queue-history/${testInfo.project.name}-queue-manager.png` });
@@ -536,18 +545,18 @@ test('a slow edit rolls back on failure and ignores a stale snapshot during the 
   await expect(page.locator('#toast')).toContainText('Could not update Up Next');
   await expect(first).toHaveAttribute('data-queue-id', 'queue-1');
   await expect(up).toBeEnabled();
-  await expect.poll(() => calls.filter(c => c.name === 'queue_read').length).toBe(2);
+  await expect.poll(() => calls.filter(c => c.name === 'queue_read').length).toBe(3);
 
   const releaseSnapshot = hold('queueRead');
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('reading-room:refresh', { detail: { quiet: true } })));
-  await expect.poll(() => calls.filter(c => c.name === 'queue_read').length).toBe(3);
+  await expect.poll(() => calls.filter(c => c.name === 'queue_read').length).toBe(4);
   await up.click();
   await expect(dialog).toHaveAttribute('aria-busy', 'false');
   await expect(first).toHaveAttribute('data-queue-id', 'queue-2');
   const read = page.waitForResponse(response => response.url().includes('/v_up_next'));
   releaseSnapshot();
   await read;
-  await expect.poll(() => calls.filter(c => c.name === 'queue_read').length).toBe(4);
+  await expect.poll(() => calls.filter(c => c.name === 'queue_read').length).toBe(5);
   await expect(first).toHaveAttribute('data-queue-id', 'queue-2');
   await expect(page.locator('.upnext-card').first()).toHaveAttribute('data-upnext-id', 'queue-2');
 });
@@ -589,7 +598,7 @@ for (const theme of ['reading-room', 'dark']) {
     await expect(page.locator('#toast')).toContainText('position 1');
     await expect(page.locator('.upnext-card').first()).toContainText('Your pinned choice');
     await expect(page.locator(`[data-upnext-id="queue-2"]`)).toHaveCount(1);
-    expect(calls.filter(c => c.name === 'library_read' || c.name === 'queue_read')).toHaveLength(2);
+    expect(calls.filter(c => c.name === 'library_read' || c.name === 'queue_read')).toHaveLength(3);
     await page.evaluate(id => { location.hash = `#/book/${id}`; }, books[0].id);
     await expect(page.locator('.detail-copy > .eyebrow').first()).toHaveText('Nonfiction • 2017');
     await add.evaluate(button => button.scrollIntoView({ block: 'center', behavior: 'instant' }));

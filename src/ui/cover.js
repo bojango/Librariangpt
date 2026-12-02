@@ -88,9 +88,10 @@ export function activateCovers(root = document) {
   return summary;
 }
 
-export function collectCoverImages(root) {
+export function collectCoverImages(root, { completeOnly = false } = {}) {
   const pool = new Map();
   root.querySelectorAll('.cover[data-cover-key] .cover-image').forEach(image => {
+    if (completeOnly && (!image.complete || image.naturalWidth === 0)) return;
     const container = image.closest('.cover');
     const key = `${container.dataset.coverKey}\n${container.dataset.coverUrl}`;
     if (!pool.has(key)) pool.set(key, []);

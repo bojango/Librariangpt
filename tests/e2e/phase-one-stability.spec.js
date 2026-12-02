@@ -38,7 +38,7 @@ test('password sign-in releases the auth lock and loads the private library', as
   await expect(page.getByRole('heading', { name: 'NFC Test Book', exact: true })).toBeVisible();
 });
 
-test('library reads overlap a slow planner while queue reads remain ordered', async ({ page }) => {
+test('Home and the committed queue render before a slow planner, then reconcile', async ({ page }) => {
   await mockApp(page);
   let releasePlanner;
   const planner = new Promise(resolve => { releasePlanner = resolve; });
@@ -52,13 +52,17 @@ test('library reads overlap a slow planner while queue reads remain ordered', as
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   try {
     await expect.poll(() => requested.includes('refresh_up_next') && requested.includes('v_library')).toBe(true);
-    expect(requested).not.toContain('v_up_next_contextual');
+    expect(requested).toContain('v_up_next_contextual');
+    await expect(page.getByRole('heading', { name: 'NFC Test Book' })).toBeVisible();
+    expect(requested.filter(key => key === 'v_up_next_contextual')).toHaveLength(1);
+    expect(requested.indexOf('v_up_next_contextual')).toBeLessThan(requested.indexOf('refresh_up_next'));
   } finally {
     releasePlanner();
   }
   await expect(page.locator('#app')).toHaveAttribute('data-route-view', 'home');
+  await expect.poll(() => requested.filter(key => key === 'v_up_next_contextual')).toHaveLength(2);
   expect(requested.filter(key => key === 'refresh_up_next' || key === 'v_library' || key === 'v_up_next_contextual').sort())
-    .toEqual(['refresh_up_next', 'v_library', 'v_up_next_contextual']);
+    .toEqual(['refresh_up_next', 'v_library', 'v_up_next_contextual', 'v_up_next_contextual']);
 });
 
 test('a failed startup read offers retry and never presents the claim form', async ({ page }) => {
@@ -69,7 +73,7 @@ test('a failed startup read offers retry and never presents the claim form', asy
   await page.route('**/rest/v1/v_library?*', async route => {
     libraryReads += 1;
     if (libraryReads === 2) await recovery;
-    return libraryReads <= 2 ? json(route, { message: 'Library temporarily unavailable' }, 503) : route.fallback();
+    return libraryReads <= 3 ? json(route, { message: 'Library temporarily unavailable' }, 503) : route.fallback();
   });
   await page.goto('/');
   try {
@@ -83,8 +87,11 @@ test('a failed startup read offers retry and never presents the claim form', asy
   await expect(page.getByRole('heading', { name: 'Claim your library.' })).toHaveCount(0);
   await expect.poll(() => libraryReads).toBe(2);
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.poll(() => libraryReads).toBe(3);
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'NFC Test Book' })).toBeVisible();
-  expect(libraryReads).toBe(3);
+  expect(libraryReads).toBe(4);
 });
 
 test('startup retries a failed signed-in bootstrap once before offering manual retry', async ({ page }) => {
@@ -201,7 +208,7 @@ test.describe('installed app shell', () => {
       online = false;
       await page.goto(`${url}?after-network-loss`);
       await expect(page.getByLabel('Email')).toBeVisible();
-      await expect(page.locator('meta[name="reading-room-generation"]')).toHaveAttribute('content', '136');
+      await expect(page.locator('meta[name="reading-room-generation"]')).toHaveAttribute('content', '137');
     } finally {
       await new Promise(resolve => proxy.close(resolve));
     }

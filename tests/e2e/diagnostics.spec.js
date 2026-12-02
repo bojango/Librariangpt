@@ -250,7 +250,10 @@ test('Test Mode records ordered route, paint, title, cover, scroll and lifecycle
   expect(initial.some(event => event.type === 'cover_activation_summary')).toBe(true);
 
   await page.evaluate(async () => window.__RR_TEST__.mark('title_wrong'));
-  expect(await page.evaluate(async () => (await window.__RR_TEST__.events()).at(-1))).toMatchObject({ type: 'issue_marker', payload: { category: 'title_wrong' } });
+  expect(await page.evaluate(async () => (await window.__RR_TEST__.events()).filter(event => event.type === 'issue_marker').at(-1)))
+    .toMatchObject({ type: 'issue_marker', payload: { category: 'title_wrong' } });
+  await expect.poll(() => page.evaluate(async () => (await window.__RR_TEST__.events()).map(event => event.type)))
+    .toEqual(expect.arrayContaining(['document_launch', 'home_first_visible_content', 'home_usable', 'home_initial_viewport_complete']));
   await page.locator('[data-menu]').click();
   await expect(page.locator('.diagnostics-summary')).toContainText('Code');
   await page.locator('[data-diag-mark]').click();

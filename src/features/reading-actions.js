@@ -4,7 +4,7 @@ import { esc, progressText } from '../ui/format.js';
 import { closeModal, showModal, toast } from '../ui/feedback.js';
 import { recordedReadingPageCount } from '../utils/reading-pages.js';
 
-const refresh = () => window.dispatchEvent(new CustomEvent('reading-room:refresh'));
+const refresh = bookId => window.dispatchEvent(new CustomEvent('reading-room:refresh', { detail: { scope: 'book', bookId } }));
 
 export function openProgress(book) {
   const recorded = recordedReadingPageCount(book);
@@ -25,7 +25,7 @@ export function openProgress(book) {
         p_total_pages: total.value && total.valueAsNumber !== recorded ? total.valueAsNumber : null
       });
       if (form.isConnected) closeModal();
-      toast('Progress updated.'); refresh();
+      toast('Progress updated.'); refresh(book.id);
     } catch (error) { toast(error.message || 'Could not update progress', true); button.disabled = false; }
   });
 }
@@ -50,18 +50,18 @@ export function openDnf(book) {
 
 export function confirmPause(book) {
   const root = showModal(`<h2>Pause reading?</h2><p>This keeps your reading session and progress, but marks it paused.</p><div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-confirm>Pause</button></div>`);
-  root.querySelector('[data-confirm]').addEventListener('click', async () => { try { await rpc('pause_reading', { p_book_id: book.id, p_source: 'frontend' }); closeModal(); toast('Reading paused.'); refresh(); } catch (error) { toast(error.message || 'Could not pause reading', true); } });
+  root.querySelector('[data-confirm]').addEventListener('click', async () => { try { await rpc('pause_reading', { p_book_id: book.id, p_source: 'frontend' }); closeModal(); toast('Reading paused.'); refresh(book.id); } catch (error) { toast(error.message || 'Could not pause reading', true); } });
 }
 
 async function submitAction(event, name, args, message) {
   event.preventDefault(); const button = event.currentTarget.querySelector('[type="submit"]'); button.disabled = true;
-  try { await rpc(name, args); closeModal(); toast(message); refresh(); }
+  try { await rpc(name, args); closeModal(); toast(message); refresh(args.p_book_id); }
   catch (error) { toast(error.message || 'Action failed', true); button.disabled = false; }
 }
 
 export async function addToWishlist(book, button = null) {
   button?.classList.add('wishlist-changing');
-  try { await rpc('set_library_status', { p_book_id: book.id, p_status: 'Wishlist', p_ownership: null, p_priority: null, p_source: 'frontend' }); button?.classList.add('is-wishlisted'); toast('Added to wishlist.'); refresh(); }
+  try { await rpc('set_library_status', { p_book_id: book.id, p_status: 'Wishlist', p_ownership: null, p_priority: null, p_source: 'frontend' }); button?.classList.add('is-wishlisted'); toast('Added to wishlist.'); refresh(book.id); }
   catch (error) { button?.classList.remove('wishlist-changing'); toast(error.message || 'Could not update wishlist', true); }
 }
 
@@ -104,7 +104,7 @@ export function openCollectionStatus(book) {
       });
       closeModal();
       toast(`Library status updated to ${choice}.`);
-      refresh();
+      refresh(book.id);
     } catch (error) {
       root.querySelectorAll('[data-collection-choice]').forEach(option => { option.disabled = false; });
       toast(error.message || 'Could not update library status', true);
@@ -151,7 +151,7 @@ export async function openCoverPicker(book) {
 
 async function selectCover(book, candidateId, button) {
   button.disabled = true;
-  try { await invoke('select-cover', { book_id: book.id, candidate_id: candidateId, lock: true }); closeModal(); toast('Cover saved.'); refresh(); }
+  try { await invoke('select-cover', { book_id: book.id, candidate_id: candidateId, lock: true }); closeModal(); toast('Cover saved.'); refresh(book.id); }
   catch (error) { toast(error.message || 'Could not save cover', true); button.disabled = false; }
 }
 
@@ -162,8 +162,8 @@ function confirmAutomaticCover(book) {
     button.disabled = true;
     try {
       await rpc('reset_automatic_cover', { p_book_id: book.id });
-      closeModal(); toast('Automatic cover selection restored.'); refresh();
-      void invoke('book-background-enrich', { book_id: book.id, force: true }).then(refresh).catch(() => {});
+      closeModal(); toast('Automatic cover selection restored.'); refresh(book.id);
+      void invoke('book-background-enrich', { book_id: book.id, force: true }).then(() => refresh(book.id)).catch(() => {});
     } catch (error) { button.disabled = false; toast(error.message || 'Could not reset the cover', true); }
   });
 }
@@ -194,12 +194,12 @@ async function uploadCover(book, file, button) {
     const dataUrl = canvas.toDataURL('image/jpeg', .91); const editionId = book.display_edition_id || book.current_edition_id || book.reference_edition_id;
     button.textContent = 'Uploading…';
     await invoke('upload-cover-photo', { book_id: book.id, edition_id: editionId || null, image_base64: dataUrl.split(',')[1], mime_type: 'image/jpeg', width: canvas.width, height: canvas.height, processing: 'Manual image upload' });
-    closeModal(); toast('Cover image uploaded and saved.'); refresh();
+    closeModal(); toast('Cover image uploaded and saved.'); refresh(book.id);
   } finally { URL.revokeObjectURL(url); button.disabled = false; }
 }
 
 export async function refreshMetadata(book, button) {
   button.disabled = true;
-  try { await invoke('book-background-enrich', { book_id: book.id, force: true }); toast('Book data refresh started.'); refresh(); }
+  try { await invoke('book-background-enrich', { book_id: book.id, force: true }); toast('Book data refresh started.'); refresh(book.id); }
   finally { button.disabled = false; }
 }

@@ -3,16 +3,15 @@ import { activateCovers } from '../ui/cover.js';
 import { closeModal, showModal, toast } from '../ui/feedback.js';
 import { seriesCollectionRoutes } from './collections.js';
 import { routeHash } from '../router.js';
+import { createPresentationCache } from '../data/presentation-cache.js';
 import {
   dedupeSeriesBooks,
   excludeSeriesFromAuthor,
-  readRelatedCache,
   relatedDataFingerprint,
   relatedDiscoveryKey,
   relatedStatus,
   mergeRelatedData,
-  normaliseRelatedItem,
-  writeRelatedCache
+  normaliseRelatedItem
 } from '../utils/related-books.js';
 
 let libraryModulePromise = null;
@@ -45,7 +44,7 @@ function shelf(title, note, items,collectionHref=null) {
   return `<section class="section" style="margin-top:34px"><div class="section-header"><div><h2>${collectionHref?`<a class="series-collection-link" href="${esc(collectionHref)}">${esc(title)}</a>`:esc(title)}</h2>${note ? `<p style="margin:5px 0 0;color:var(--muted);font-size:12px">${esc(note)}</p>` : ''}</div></div><div class="shelf">${items.map(item => bookShelfCard(item)).join('')}</div></section>`;
 }
 
-function discoveryModal(item, originBookId) {
+function discoveryModal(item) {
   const root = showModal(`<div class="recommended-detail-shell"><button class="recommended-detail-close" type="button" data-close aria-label="Close">×</button><div class="recommended-detail-head">${cover(item, 'recommended-detail-cover')}<div class="recommended-detail-meta"><span class="recommended-badge">${item.relationship === 'series' ? 'Series discovery' : 'Author discovery'}</span><h2>${esc(item.title)}</h2><p class="recommended-detail-author">${esc(item.authors || item.author || 'Unknown author')}</p>${item.publication_year ? `<p class="recommended-detail-score">First published ${esc(item.publication_year)}</p>` : ''}</div></div><div class="recommended-detail-reason"><h3>Synopsis</h3><p>${esc(item.synopsis || 'Synopsis not available yet.')}</p></div><div class="recommended-detail-actions"><button class="btn btn-primary" data-related-wishlist>Add to wish list</button></div></div>`, 'recommended-detail-backdrop');
   root.querySelector('[data-related-wishlist]').addEventListener('click', async event => {
     const button = event.currentTarget;
@@ -60,7 +59,7 @@ function discoveryModal(item, originBookId) {
       closeModal();
       toast(result?.already_in_library ? `${item.title} is already in Reading Room.` : `${item.title} added to your wish list.`);
       if (result?.book_id) queueMicrotask(() => invoke('book-background-enrich', { book_id: result.book_id }).catch(() => {}));
-      window.dispatchEvent(new CustomEvent('reading-room:refresh', { detail: { scope: 'book', bookId: originBookId } }));
+      window.dispatchEvent(new CustomEvent('reading-room:refresh', { detail: { scope: 'library' } }));
     } catch (error) {
       toast(error.message || 'Could not add this book to your wish list', true);
       button.disabled = false;
@@ -95,7 +94,7 @@ class RelatedBooksElement extends HTMLElement {
     const external = [...seriesBooks, ...authorBooks].filter(item => item.kind === 'external');
     const byId = new Map(external.map(item => [relatedDiscoveryKey(item), item]));
     this.querySelectorAll('[data-related-external]').forEach(node => {
-      const open = () => discoveryModal(byId.get(node.dataset.relatedExternal), bookId);
+      const open = () => discoveryModal(byId.get(node.dataset.relatedExternal));
       node.addEventListener('click', open);
       node.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
     });
@@ -105,7 +104,9 @@ class RelatedBooksElement extends HTMLElement {
     const bookId = this.dataset.bookId;
     if (!bookId) return;
     const request = ++this.#request;
-    const cached = readRelatedCache(globalThis.localStorage, bookId);
+    const cache = this.dataset.readerId ? createPresentationCache(this.dataset.readerId, globalThis.localStorage) : null;
+    const cacheKey = `related:${bookId}`;
+    const cached = cache?.read(cacheKey, value => Boolean(value?.series || value?.author))?.value;
     let renderedFingerprint = '';
 
     if (cached) {
@@ -120,9 +121,22 @@ class RelatedBooksElement extends HTMLElement {
       const data = await invoke('related-books', { book_id: bookId });
       if (!this.isConnected || request !== this.#request || this.dataset.bookId !== bookId) return;
       const merged = mergeRelatedData(cached, data);
-      writeRelatedCache(globalThis.localStorage, bookId, merged);
+      cache?.write(cacheKey, merged);
       const nextFingerprint = relatedDataFingerprint(merged);
       if (!cached || nextFingerprint !== renderedFingerprint) this.#render(merged, bookId);
+      if (merged?.series?.id && !JSON.parse(this.dataset.seriesCollections || '{}')[merged.series.id]) {
+        const { loadSeriesCatalogue } = await import('../data/collections.js');
+        const catalogue = await loadSeriesCatalogue(this.dataset.readerId);
+        if (!this.isConnected || request !== this.#request) return;
+        const official = catalogue.officialSeries.filter(item => item.kind === 'series' && item.series_id === merged.series.id && item.catalogue_type !== 'serialized_novel');
+        const route = official.length === 1
+          ? { name: 'collection', collectionKey: official[0].parent_key || official[0].key, collectionFilter: official[0].parent_key ? official[0].key : null }
+          : seriesCollectionRoutes({ collectionData: catalogue })[merged.series.id];
+        if (route) {
+          this.dataset.seriesCollections = JSON.stringify({ [merged.series.id]: routeHash(route) });
+          this.#render(merged, bookId);
+        }
+      }
     } catch (error) {
       if (!this.isConnected || request !== this.#request) return;
       console.info('[Reading Room] related books unavailable:', error?.message || error);
@@ -134,7 +148,7 @@ class RelatedBooksElement extends HTMLElement {
 if (typeof customElements !== 'undefined' && !customElements.get('related-books')) customElements.define('related-books', RelatedBooksElement);
 
 export function relatedBooksMarkup(book,state={}) {
-  const links=Object.fromEntries(Object.entries(seriesCollectionRoutes(state)).map(([id,route])=>[id,routeHash(route)]));
+  const links = state.collectionData?.bookSeries ? Object.fromEntries(Object.entries(seriesCollectionRoutes(state)).map(([id,route])=>[id,routeHash(route)])) : {};
   const currentWork={title:book.title,authors:book.authors,publication_year:book.original_publication_year,open_library_work_id:book.open_library_work_id};
-  return `<related-books data-book-id="${esc(book.id)}" data-current-work="${esc(JSON.stringify(currentWork))}" data-series-collections="${esc(JSON.stringify(links))}"></related-books>`;
+  return `<related-books data-book-id="${esc(book.id)}" data-reader-id="${esc(state.session?.user?.id || '')}" data-current-work="${esc(JSON.stringify(currentWork))}" data-series-collections="${esc(JSON.stringify(links))}"></related-books>`;
 }

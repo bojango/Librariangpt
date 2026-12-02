@@ -53,7 +53,11 @@ test('completed backend renders full singleton series, official order, publicati
  const db=await discoveryDb(snapshot);
  try {
   for(const b of books){const j=(await db.query('select * from public.claim_collection_discovery(1,$1)',[b.id])).rows[0];await finish(db,j,discoverCollections(b,snapshot,registry));}
-  const mock=await fixture(page,{extraBooks:books});await serveCatalogue(page,db);await page.goto('/#/collections');await page.reload();
+  const mock=await fixture(page,{extraBooks:books});await serveCatalogue(page,db);await page.goto('/#/collections');
+  await expect(page.locator('.collection-card').first()).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  await page.reload();
+  await expect(page.locator('.collection-card').first()).toBeVisible();
   await expect(page.locator('.collection-card').filter({hasText:'Beacon 23'})).toHaveCount(0);
   const beacon=books.at(-1),beaconCollection=(await db.query('select key from public.collections where series_id=$1',[snapshot.series.at(-1).id])).rows[0];
   await page.goto(`/#/collection/${encodeURIComponent(beaconCollection.key)}`);await expect(page.locator('.detail-header h1')).toHaveText('Beacon 23');await expect(page).toHaveURL(new RegExp(`#/book/${beacon.id}$`));

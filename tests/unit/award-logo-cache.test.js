@@ -123,12 +123,12 @@ test('award cache lifecycle is independent of shell releases and removes only ob
   ]);
 });
 
-test('ordinary Supabase book covers keep their existing network-first behaviour', async () => {
+test('ordinary Supabase book covers use the existing cover cache without a network request', async () => {
   const coverUrl = 'https://fbbpovieqfsjunmqtxvf.supabase.co/storage/v1/object/public/book-covers/cover.webp';
   const harness = createHarness(async () => new Response('fresh-cover', { status: 200 }));
   await harness.cacheFor(currentCovers).put(coverUrl, new Response('cached-cover'));
   const result = await harness.fetchEvent(coverUrl);
-  assert.equal(await result.response.text(), 'fresh-cover');
-  assert.equal(await (await harness.cacheFor(currentCovers).match(coverUrl)).text(), 'fresh-cover');
+  assert.equal(await result.response.text(), 'cached-cover');
+  assert.equal(await (await harness.cacheFor(currentCovers).match(coverUrl)).text(), 'cached-cover');
   assert.equal(harness.stores.get('reading-room-award-logos-v1'), undefined);
 });

@@ -1,6 +1,9 @@
-const GENERATION = '136';
+const GENERATION = '137';
 const SHELL = `reading-room-shell-v${GENERATION}`;
 const COVERS = 'reading-room-covers-v4';
+const MAX_COVERS = 120;
+const COVER_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+let coverWrites = Promise.resolve();
 const AWARD_LOGOS = 'reading-room-award-logos-v1';
 const APP_SHELL = [
   './',
@@ -64,6 +67,7 @@ self.addEventListener('activate', event => {
 });
 
 function isCover(url, request) {
+  if ([...url.searchParams.keys()].some(key => /^(?:token|signature|access_token|x-amz-signature|x-goog-signature)$/i.test(key))) return false;
   return request.destination === 'image' && (url.hostname === 'covers.openlibrary.org'
     || url.hostname === 'googleusercontent.com' || url.hostname.endsWith('.googleusercontent.com')
     || url.hostname === 'books.google.com'
@@ -77,40 +81,47 @@ function isAwardLogo(url, request) {
     && url.pathname.startsWith('/storage/v1/object/public/award-logos/');
 }
 
-async function networkFirst(request, fallback = './index.html') {
+async function networkFirst(request, event, fallback = './index.html') {
   const cache = await caches.open(SHELL);
-  try {
-    const response = await fetch(request);
-    if (response.ok) await cache.put(request, response.clone());
+  const cached = (await cache.match(request)) || (await cache.match(fallback));
+  const network = fetch(request).then(async response => {
+    if (!response.ok) return cached || response;
+    try { await cache.put(request, response.clone()); } catch {}
     return response;
-  } catch {
-    return (await cache.match(request)) || (await cache.match(fallback)) || new Response('Offline', { status: 503 });
-  }
+  }).catch(() => cached || new Response('Offline', { status: 503 }));
+  if (!cached) return network;
+  event.waitUntil(network.then(() => {}));
+  let timer;
+  return Promise.race([network, new Promise(resolve => { timer = setTimeout(() => resolve(cached), 350); })])
+    .finally(() => clearTimeout(timer));
 }
 
-async function staleCover(request, event) {
-  const url = new URL(request.url);
+async function cachedCover(request, event) {
   const cache = await caches.open(COVERS);
   const cached = await cache.match(request);
   if (diagnosticsEnabled) diagnosticCounters[cached ? 'cover_cache_hits' : 'cover_cache_misses'] += 1;
-  if (url.hostname.endsWith('.supabase.co')) {
-    try {
-      if (diagnosticsEnabled) diagnosticCounters.cover_network_fetches += 1;
-      const response = await fetch(request);
-      if (response.ok || response.type === 'opaque') await cache.put(request, response.clone());
-      return response;
-    } catch { return cached || new Response('', { status: 504 }); }
-  }
+  const age = Date.now() - Date.parse(cached?.headers.get('date') || '');
+  // Opaque responses have no readable timestamps; bounded eviction still applies.
+  if (cached && (!Number.isFinite(age) || age < COVER_MAX_AGE) && request.cache !== 'reload') return cached;
   if (diagnosticsEnabled) diagnosticCounters.cover_network_fetches += 1;
   const update = fetch(request).then(async response => {
-    if (response.ok || response.type === 'opaque') await cache.put(request, response.clone());
+    if (!response.ok && response.type !== 'opaque') return cached || response;
+    const copy = response.clone();
+    coverWrites = coverWrites.then(async () => {
+      if (cache.keys) {
+        const entries = (await cache.keys()).filter(entry => entry.url !== request.url);
+        await Promise.all(entries.slice(0, Math.max(0, entries.length - MAX_COVERS + 1)).map(entry => cache.delete(entry)));
+      }
+      await cache.put(request, copy);
+    }).catch(() => {});
+    await coverWrites;
     return response;
   });
-  if (cached) {
+  if (cached && request.cache !== 'reload') {
     event.waitUntil(update.catch(() => undefined));
     return cached;
   }
-  return update.catch(() => new Response('', { status: 504 }));
+  return update.catch(() => cached || new Response('', { status: 504 }));
 }
 
 async function staleAwardLogo(request, event) {
@@ -142,7 +153,7 @@ self.addEventListener('fetch', event => {
   if (url.hostname.endsWith('.supabase.co') && !isCover(url, event.request)) return;
 
   if (isCover(url, event.request)) {
-    event.respondWith(staleCover(event.request, event));
+    event.respondWith(cachedCover(event.request, event));
     return;
   }
 
@@ -151,7 +162,7 @@ self.addEventListener('fetch', event => {
   // or setup page if this worker acquired the same browser after a book tap.
   if (/\/widgets\/currently-reading(?:\/|$)/.test(url.pathname)) return;
   if (event.request.mode === 'navigate' || event.request.destination === 'document') {
-    event.respondWith(networkFirst(event.request));
+    event.respondWith(networkFirst(event.request, event));
     return;
   }
 

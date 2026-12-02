@@ -1,9 +1,10 @@
 import { supabase } from './supabase.js';
-import { loadCollectionData, readThematicPaths } from './collections.js';
+import { readThematicPaths } from './collections.js';
 import { dedupeResults, exactIsbnMatch, isValidIsbn } from '../utils/text.js';
 
 const requests = new Map();
 let diagnosticHook = null;
+const LIBRARY_CARDS = 'id,title,subtitle,authors,series,series_order,original_publication_year,fiction_nonfiction,primary_genre,themes_tags,overall_status,ownership_status,reading_priority,current_edition_id,reference_edition_id,display_edition_id,current_page,total_pages,progress_percent,started_at,completed_at,user_rating_5,cover_url,edition_format,edition_page_count,reading_total_pages,printed_position_needs_confirmation,page_count_verified,public_rating_provider,public_rating_5';
 
 export function setDataDiagnosticHook(hook) {
   diagnosticHook = hook;
@@ -36,7 +37,7 @@ async function optional(query, fallback = []) {
   catch (error) { console.info('[Reading Room] optional dataset unavailable:', error?.message || error); return fallback; }
 }
 
-async function signedAvatarUrl(path) {
+export async function signedAvatarUrl(path) {
   if (!path) return null;
   try {
     const { data, error } = await supabase.storage.from('reader-avatars').createSignedUrl(path, 60 * 60);
@@ -90,39 +91,37 @@ export async function loadReadingHistory(client = supabase) {
   }
 }
 
-export function loadLibrarySnapshot() {
-  return dedupe('library-snapshot', async () => {
-    // Only the queue read depends on completion of the planner refresh.
-    const queue = optional(supabase.rpc('refresh_up_next', { p_reason: 'library_snapshot', p_force: false }), null)
-      .then(() => optional(loadUpNext(), null));
-    const [books, recommendations, upNext, aiRecommendations, chapters, profile, tasteProfile, readingHistory, readingTimeSessions, readingRecords, collectionData] = await Promise.all([
-      supabase.from('v_library').select('*').order('title'),
-      optional(supabase.from('recommendations').select('book_id,recommendation_strength,match_score_10,recommendation_status,why_recommended,frontend_featured,frontend_shelf,user_interest,prediction_accuracy_5,outcome,date_recommended').order('match_score_10', { ascending: false, nullsFirst: false })),
-      queue,
-      optional(supabase.from('v_ai_recommendations').select('*').order('display_rank', { ascending: true })),
-      optional(supabase.from('v_library_chapters').select('*').eq('overall_status', 'Currently Reading')),
-      optional(supabase.from('reader_profiles').select('display_name,handle,library_name,short_bio,avatar_path,updated_at').maybeSingle(), null),
-      optional(supabase.from('taste_profile').select('id,dimension,preference,direction,strength,confidence,evidence_count,last_updated,taste_evidence(id,book_id,relation,weight,book:books(id,title,primary_genre))').order('last_updated', { ascending: false, nullsFirst: false })),
-      optional(loadReadingHistory()),
-      optional(loadReadingTimeSessions(), null),
-      optional(loadReadingRecords(), null),
-      loadCollectionData()
-    ]);
-    const avatarUrl = await signedAvatarUrl(profile?.avatar_path);
-    return {
-      books: unwrap(books),
-      recommendations,
-      upNext,
-      aiRecommendations,
-      chapters,
-      profile: profile ? { ...profile, avatarUrl } : null,
-      tasteProfile,
-      readingHistory,
-      readingTimeSessions,
-      readingRecords,
-      collectionData
-    };
-  });
+export async function loadLibraryBooks() {
+  const books = [];
+  for (let offset = 0; ; offset += 1000) {
+    const page = unwrap(await supabase.from('v_library').select(LIBRARY_CARDS).order('title').order('id').range(offset, offset + 999));
+    books.push(...page);
+    if (page.length < 1000) return books;
+  }
+}
+
+export async function loadLibraryBookSummary(id) {
+  return unwrap(await supabase.from('v_library').select(LIBRARY_CARDS).eq('id', id).maybeSingle(), null);
+}
+
+export async function loadCurrentChapters() {
+  return unwrap(await supabase.from('v_library_chapters').select('id,current_page,current_edition_id,chapter_encounter_verified,current_chapter_title').eq('overall_status', 'Currently Reading'));
+}
+
+export async function loadRecommendations() {
+  const [recommendations, aiRecommendations] = await Promise.all([
+    supabase.from('recommendations').select('book_id,recommendation_strength,match_score_10,recommendation_status,why_recommended,frontend_featured,frontend_shelf,user_interest,prediction_accuracy_5,outcome,date_recommended').order('match_score_10', { ascending: false, nullsFirst: false }),
+    supabase.from('v_ai_recommendations').select('*').order('display_rank', { ascending: true })
+  ]);
+  return { recommendations: unwrap(recommendations), aiRecommendations: unwrap(aiRecommendations) };
+}
+
+export async function loadReaderProfile() {
+  return unwrap(await supabase.from('reader_profiles').select('display_name,handle,library_name,short_bio,avatar_path,updated_at').maybeSingle(), null);
+}
+
+export async function loadTasteProfile() {
+  return unwrap(await supabase.from('taste_profile').select('id,dimension,preference,direction,strength,confidence,evidence_count,last_updated,taste_evidence(id,book_id,relation,weight,book:books(id,title,primary_genre))').order('last_updated', { ascending: false, nullsFirst: false }));
 }
 
 export async function uploadProfileAvatar(file) {
@@ -212,40 +211,54 @@ async function bookJourneys(context, bookId, paths) {
   }));
 }
 
-export function loadBookDetail(bookId, paths = []) {
+export function loadBookDetail(bookId, paths = [], { onCore } = {}) {
   return dedupe(`book:${bookId}`, async () => {
     const workKey = bookId.startsWith('catalogue:') ? bookId.slice('catalogue:'.length) : null;
-    const supplemental = optional(supabase.rpc('read_recommendation_book', workKey
-      ? { p_work_key: workKey } : { p_book_id: bookId }, { get: true }), null);
-    const journeys = supplemental.then(context => bookJourneys(context, bookId, paths || []));
+    let contextError = null;
+    const supplemental = (async () => unwrap(await supabase.rpc('read_recommendation_book', workKey
+      ? { p_work_key: workKey } : { p_book_id: bookId }, { get: true }), null))().catch(error => {
+      if (!['42883', 'PGRST202'].includes(error?.code)) contextError = error;
+      return null;
+    });
+    const journeys = supplemental.then(async context => context?.journeys?.length
+      ? bookJourneys(context, bookId, await paths || []) : []);
+    // Consumers await this after core and supplemental requests settle.
+    void journeys.catch(() => {});
     if (workKey !== null) {
       const context = await supplemental;
-      return {
+      if (contextError) throw contextError;
+      const core = {
         book: context?.book ? { ...context.book, id: context.book.id || bookId } : null,
         ratings: context?.goodreads ? [context.goodreads] : [], recommendation: context?.recommendation,
-        journeys: await journeys, readingOrder: context?.reading_order, routeBookId: bookId,
+        readingOrder: context?.reading_order, routeBookId: bookId,
         external: !context?.book?.has_library_entry
       };
+      if (core.book) onCore?.(core);
+      return { ...core, journeys: await journeys };
     }
-    const [book, ratings, recommendation, quotes, editions, enrichment, refreshState, latestReadingNote, accolades, readingTimeSessions, context] = await Promise.all([
-      supabase.from('v_library').select('*').eq('id', bookId).maybeSingle(),
+    const core = (async () => {
+      const libraryBook = unwrap(await supabase.from('v_library').select('*').eq('id', bookId).maybeSingle(), null);
+      const book = libraryBook || (await supplemental)?.book || null;
+      const result = { book, routeBookId: bookId, external: !libraryBook };
+      if (book) onCore?.(result);
+      return result;
+    })();
+    const [base, ratings, recommendation, quotes, refreshState, latestReadingNote, accolades, readingTimeSessions, context] = await Promise.all([
+      core,
       optional(supabase.from('public_ratings').select('provider,rating_5,rating_count,review_count,source_url,is_primary,fetched_at').eq('book_id', bookId).order('is_primary', { ascending: false }).order('fetched_at', { ascending: false })),
       optional(supabase.from('recommendations').select('why_recommended,match_score_10,outcome,recommendation_strength,date_recommended').eq('book_id', bookId).order('date_recommended', { ascending: false }).limit(1).maybeSingle(), null),
       optional(supabase.from('book_quotes').select('id,book_id,edition_id,session_id,page_start,page_end,chapter,quote_text,note,capture_method,created_at,updated_at').eq('book_id', bookId).order('page_start', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true })),
-      optional(supabase.from('editions').select('*').eq('book_id', bookId)),
-      optional(supabase.from('books').select('editions_status,editions_last_refreshed_at,editions_error,metadata_status,metadata_retry_after').eq('id', bookId).single(), {}),
       optional(supabase.from('rating_refresh_state').select('last_attempted_at,last_success_at,next_retry_at,failure_count').eq('book_id', bookId).eq('provider', 'Goodreads').maybeSingle(), null),
       optional(supabase.from('v_latest_reading_card_notes').select('book_id,session_id,note_text,page,progress_percent,source,generated_at').eq('book_id', bookId).maybeSingle(), null)
       ,optional(supabase.from('book_accolades').select('id,book_id,accolade_id,year,category,result,source_url,source_name,verified,sort_order,accolade:accolades(id,name,short_name,type,logo_url,logo_alt,official_url,logo_source_url,logo_source_name)').eq('book_id', bookId).eq('verified', true).order('sort_order', { ascending: true, nullsFirst: false }).order('year', { ascending: false, nullsFirst: false })),
       optional(loadReadingTimeSessions({ bookId }), null), supplemental
     ]);
-    const libraryBook = unwrap(book, null);
-    const volume = libraryBook || context?.book || null;
-    const availability = context?.book?.available_on || libraryBook?.expected_available_on;
+    if (contextError) throw contextError;
+    const availability = context?.book?.available_on || base.book?.expected_available_on;
     return {
-      book: volume && { ...volume, available_on: availability }, ratings, recommendation: context?.recommendation || recommendation,
-      quotes, editions, enrichment, refreshState, latestReadingNote, accolades, readingTimeSessions,
-      journeys: await journeys, readingOrder: context?.reading_order, routeBookId: bookId, external: !libraryBook
+      ...base, book: base.book && { ...base.book, available_on: availability }, ratings, recommendation: context?.recommendation || recommendation,
+      quotes, refreshState, latestReadingNote, accolades, readingTimeSessions,
+      journeys: await journeys, readingOrder: context?.reading_order
     };
   });
 }
@@ -265,7 +278,8 @@ export async function rpc(name, args) {
 }
 
 export async function loadUpNext() {
-  const contextual = await supabase.from('v_up_next_contextual').select('*').order('position');
+  const fields = 'queue_id,position,source,reason,ai_score,locked,queue_updated_at,id,title,authors,primary_genre,cover_url,overall_status,ownership_status,total_pages,edition_page_count,current_edition_id,display_edition_id,public_rating_provider,public_rating_5,match_score_10,decision_origin,librarian_reconsidered_at,compatibility_score,compatibility_source';
+  const contextual = await supabase.from('v_up_next_contextual').select(fields).order('position');
   if (!['42P01', 'PGRST205'].includes(contextual.error?.code)) return unwrap(contextual);
   return unwrap(await supabase.from('v_up_next').select('*').order('position'));
 }
@@ -290,9 +304,8 @@ export async function searchBooks({ query, author = '', mode = 'title' }) {
   return results;
 }
 
-export async function refreshLibrary() {
-  clearRequestDedupe();
-  return loadLibrarySnapshot();
+export async function refreshUpNextPlanner() {
+  return unwrap(await supabase.rpc('refresh_up_next', { p_reason: 'library_snapshot', p_force: false }), null);
 }
 
 export async function latestReadingSession(bookId) {
