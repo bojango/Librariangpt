@@ -20,8 +20,10 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url || steps.deployment_final.outputs.page_url }}
     runs-on: ubuntu-latest
+    env:
+      PAGES_ARTIFACT_NAME: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -52,6 +54,7 @@ jobs:
         id: pages_artifact
         with:
           path: _site
+          name: ${{ env.PAGES_ARTIFACT_NAME }}
 
       - name: Wait for Pages artifact
         shell: bash
@@ -63,7 +66,7 @@ jobs:
             echo "::error::The Pages upload did not return an artifact ID."
             exit 1
           fi
-          artifacts="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages"
+          artifacts="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PAGES_ARTIFACT_NAME"
           for attempt in {1..12}; do
             if ids=$(gh api "$artifacts" --jq '.artifacts[] | select(.expired == false) | .id') &&
               grep -Fxq "$PAGES_ARTIFACT_ID" <<< "$ids"; then
@@ -77,3 +80,31 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
+
+      # The deployment action lists artifacts through the runner's artifact service,
+      # which can lag behind the public Actions API checked above.
+      - name: Allow the Pages artifact to propagate
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 10
+
+      - name: Retry the existing Pages artifact
+        id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
+
+      - name: Allow more time for Pages artifact propagation
+        if: steps.deployment_retry.outcome == 'failure'
+        run: sleep 20
+
+      - name: Deploy the existing artifact one final time
+        id: deployment_final
+        if: steps.deployment_retry.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
