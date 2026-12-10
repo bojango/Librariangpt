@@ -1,5 +1,6 @@
 import { chrome } from '../ui/chrome.js';
 import { homeJourney } from './thematic-paths.js';
+import { readingActivitySection } from './reading-activity.js';
 import { cover, esc, progressPct, progressText, readingAgeText } from '../ui/format.js';
 import { currentTitlePresentation } from '../utils/text.js';
 import { uiCopyHtml } from '../ui/copy.js';
@@ -91,5 +92,5 @@ export function homeView(state) {
   const onOrder = state.books.filter(book => book.ownership_status === 'On Order').slice(0, 12);
   const wishlist = state.books.filter(book => book.overall_status === 'Wishlist' && book.ownership_status !== 'On Order').slice(0, 12);
   const recent = state.books.filter(book => book.overall_status === 'Read').sort((a, b) => new Date(b.completed_at || 0) - new Date(a.completed_at || 0)).slice(0, 12);
-  return chrome(`${currentReading(state)}${upNext(state)}${homeJourney(state.collectionData?.thematicPaths, state.books)}${homeRecommendationsSection(state)}${onOrder.length ? shelf('On order', onOrder) : ''}${shelf('Owned & unread', unread, 'library')}${shelf('Wishlist', wishlist, 'wishlist')}${shelf('Recently finished', recent, 'library')}<p class="library-sync-status" role="status" data-library-sync ${state.librarySync ? '' : 'hidden'}>${esc(state.librarySync || '')}</p>`, 'home');
+  return chrome(`${currentReading(state)}${upNext(state)}${homeJourney(state.collectionData?.thematicPaths, state.books)}${homeRecommendationsSection(state)}${onOrder.length ? shelf('On order', onOrder) : ''}${shelf('Owned & unread', unread, 'library')}${shelf('Wishlist', wishlist, 'wishlist')}${shelf('Recently finished', recent, 'library')}${readingActivitySection(state.readingActivity)}<p class="library-sync-status" role="status" data-library-sync ${state.librarySync ? '' : 'hidden'}>${esc(state.librarySync || '')}</p>`, 'home');
 }

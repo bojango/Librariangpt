@@ -2,7 +2,7 @@ import { durationHms } from '../features/reading-session.js';
 import { readingDayCount } from '../ui/format.js';
 
 // Keep exact elapsed seconds until formatting, including fractional timestamps.
-function completedReadingInterval(session) {
+export function completedReadingInterval(session) {
   if (session?.session_kind !== 'reading' || !session.started_at || !session.ended_at) return null;
   const start = Date.parse(session.started_at);
   const end = Date.parse(session.ended_at);
