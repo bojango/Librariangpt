@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { completionEstimate, localDay, readingActivityData, weeklyReadingActivity } from '../../src/utils/reading-activity.js';
+import {
+  completionEstimate, cumulativeReadingPages, localDay, percentageChange, readingActivityData,
+  readingActivityReport, readingCalendar, readingHeatLevel, readingPaceScale, readingPeriodWindows, weeklyReadingActivity
+} from '../../src/utils/reading-activity.js';
 import { readingActivitySection } from '../../src/views/reading-activity.js';
 
 const now = new Date(2026, 11, 10, 18);
@@ -79,22 +82,22 @@ test('rolling windows, averages and comparisons use today and the equivalent pre
   assert.equal(+thisWeek.days[6].date, +localDay(now));
   assert.equal(+previous.days[6].date, +new Date(2026, 11, 3));
   assert.ok(timeComparable && pagesComparable);
-  assert.match(readingActivitySection(activity, now), /400% more reading time/);
-  assert.match(readingActivitySection(activity, now), /pace was 18 pages per hour lower/);
+  assert.match(readingActivitySection(activity, now), /\+400%/);
+  assert.match(readingActivitySection(activity, now), /−30%/);
 });
 
 test('zero activity and limited records avoid misleading percentages or unavailable pace', () => {
   const empty = readingActivityData({ timers: [], attempts: [], logs: [] }, now);
   assert.equal(weeklyReadingActivity(empty, now).current.pace, null);
-  assert.match(readingActivitySection(empty, now), /No reading time recorded/);
+  assert.match(readingActivitySection(empty, now), /No recorded pace/);
   const recent = readingActivityData({ timers: [timer(0, 12, 0, 0)], attempts: [old], logs: [] }, now);
   const week = weeklyReadingActivity(recent, now);
   assert.equal(week.current.pace, 0);
+  assert.equal(week.current.meanSessionPages, 0);
   assert.equal(week.timeComparable, false);
-  assert.match(readingActivitySection(recent, now), /Earlier records are limited/);
+  assert.doesNotMatch(readingActivitySection(recent, now), /reading-activity-change/);
   const earlier = readingActivityData({ timers: [timer(18, 15, 0, 4), timer(0, 12, 4, 10)], attempts: [old], logs: [] }, now);
-  assert.match(readingActivitySection(earlier, now), /No reading time recorded in the previous 7 days/);
-  assert.doesNotMatch(readingActivitySection(earlier, now), /Infinity|NaN/);
+  assert.doesNotMatch(readingActivitySection(earlier, now), /reading-activity-change|Infinity|NaN/);
 });
 
 test('streak includes consecutive recorded days through yesterday until today is over', () => {
@@ -140,4 +143,81 @@ test('local day assignment handles midnight and the 23-hour daylight-saving boun
     if (priorTimezone === undefined) delete process.env.TZ;
     else process.env.TZ = priorTimezone;
   }
+});
+
+test('rolling periods use calendar dates and match the local clock on the prior final day', () => {
+  const at = new Date(2026, 0, 3, 9, 15);
+  for (const [selection, count, previousEnd] of [
+    ['last-7', 7, new Date(2025, 11, 27)], ['last-30', 30, new Date(2025, 11, 4)]
+  ]) {
+    const result = readingPeriodWindows(selection, at);
+    assert.equal(+result.end, +localDay(at));
+    assert.equal(result.count, count);
+    assert.equal(+result.previousEnd, +previousEnd);
+    assert.equal(result.previousCount, count);
+    assert.equal(result.previousCutoff.getHours(), 9);
+    assert.equal(result.previousCutoff.getMinutes(), 15);
+  }
+});
+
+test('monthly windows handle leap years, unequal months and year boundaries', () => {
+  const february = readingPeriodWindows('last-month', new Date(2024, 2, 2));
+  assert.deepEqual(february, {
+    end: new Date(2024, 1, 29), count: 29, previousEnd: new Date(2024, 0, 31), previousCount: 31
+  });
+  const january = readingPeriodWindows('last-month', new Date(2026, 0, 2));
+  assert.deepEqual([+january.end, +january.previousEnd, january.previousCount], [+new Date(2025, 11, 31), +new Date(2025, 10, 30), 30]);
+  const limited = readingPeriodWindows('month-to-date', new Date(2025, 2, 31));
+  assert.equal(limited.count, 31);
+  assert.equal(limited.previousCount, 28);
+  assert.equal(+limited.previousEnd, +new Date(2025, 1, 28));
+  assert.equal(limited.previousCutoff, undefined);
+  const matched = readingPeriodWindows('month-to-date', new Date(2024, 2, 29, 14));
+  assert.equal(+matched.previousCutoff, +new Date(2024, 1, 29, 14));
+});
+
+test('the elapsed-day cutoff excludes later completed records and treats missing averages independently', () => {
+  const late = timer(7, 35, 20, 22, old, {
+    id: 'after-cutoff', started_at: new Date(2026, 11, 3, 18, 5).toISOString(), ended_at: new Date(2026, 11, 3, 18, 40).toISOString()
+  });
+  const skipped = timer(0, 20, null, null, old, { progress_state: 'skipped' });
+  const measured = timer(1, 10, 22, 30);
+  const source = { timers: [timer(12, 10, 0, 10), timer(7, 10, 10, 20), late, skipped, measured], logs: [], attempts: [old] };
+  const report = readingActivityReport(readingActivityData(source, now), 'last-7', now);
+  assert.deepEqual([report.previous.seconds, report.previous.pages, report.previous.meanSessionPages], [1200, 20, 10]);
+  assert.deepEqual([report.current.seconds, report.current.meanSessionSeconds, report.current.meanSessionPages], [1800, 900, 8]);
+  assert.equal(report.current.pace, 48);
+  assert.equal(weeklyReadingActivity(readingActivityData({ ...source, timers: [skipped] }, now), now).current.meanSessionPages, null);
+});
+
+test('rounded percentage changes require a positive observed baseline', () => {
+  assert.deepEqual([percentageChange(112, 100), percentageChange(83, 100), percentageChange(100, 100)], [12, -17, 0]);
+  assert.equal(percentageChange(0, 100), -100);
+  for (const result of [percentageChange(5, 0), percentageChange(0, 0), percentageChange(0, null), percentageChange(null, 5), percentageChange(8, 5, false)]) {
+    assert.equal(result, null);
+  }
+  assert.equal(percentageChange(12 / 30, 12 / 31), 3);
+});
+
+test('cumulative pages retain empty dates and each period ends after its own observations', () => {
+  const series = values => cumulativeReadingPages(values.map((pages, i) => ({ date: new Date(2024, 1, i + 1), pages })));
+  assert.deepEqual(series([0, 9, 0, 4]).map(day => day.cumulative), [0, 9, 9, 13]);
+  assert.deepEqual(series([10, 0]).map(day => day.cumulative), [10, 10]);
+});
+
+test('heatmap aligns Monday first across months and uses fixed duration thresholds', () => {
+  const days = Array.from({ length: 3 }, (_, i) => ({ date: new Date(2024, 1, 28 + i), seconds: i * 900 }));
+  const calendar = readingCalendar(days, days.at(-1).date);
+  assert.equal(calendar[0].date.getDay(), 1);
+  assert.deepEqual(calendar.slice(2, 5).map(cell => [cell.date.getDate(), cell.level]), [[28, 0], [29, 2], [1, 3]]);
+  assert.deepEqual(calendar.map(cell => cell.future), [false, false, false, false, false, true, true]);
+  assert.deepEqual([0, 1, 899, 900, 1799, 1800, 3599, 3600].map(readingHeatLevel), [0, 1, 1, 2, 2, 3, 3, 4]);
+});
+
+test('pace scales keep zeros, omit gaps and leave room around single or closely spaced values', () => {
+  assert.deepEqual(readingPaceScale([null, null]), { min: 0, max: 10 });
+  assert.deepEqual(readingPaceScale([null, 0]), { min: 0, max: 6 });
+  assert.deepEqual(readingPaceScale([80, null]), readingPaceScale([80, 80]));
+  const { min, max } = readingPaceScale([91, 90, null, 89]);
+  assert.ok(min < 89 && max > 91 && max - min >= 25);
 });

@@ -1,95 +1,201 @@
 import { esc } from '../ui/format.js';
-import { hourlyPace, weeklyReadingActivity } from '../utils/reading-activity.js';
+import {
+  cumulativeReadingPages, defaultReadingPeriod, hourlyPace, localDay, percentageChange,
+  readReadingPeriod, readingActivityReport, readingCalendar, readingPaceScale, readingPeriods
+} from '../utils/reading-activity.js';
 
 const titles = ['Reading time', 'Pages read', 'Reading consistency', 'Reading pace'];
 const number = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 });
 const shortDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
 const longDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+const month = new Intl.DateTimeFormat('en-GB', { month: 'short' });
 const weekday = new Intl.DateTimeFormat('en-GB', { weekday: 'short' });
+const weekdays = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const figure = value => value == null ? '—' : number.format(value);
 
-function duration(seconds) {
+function duration(seconds, exact = false) {
   if (seconds == null) return '—';
-  if (seconds > 0 && seconds < 60) return '<1m';
-  const minutes = Math.floor(seconds / 60);
+  const total = exact ? Math.round(seconds) : Math.floor(seconds);
+  if (!exact && seconds > 0 && total < 60) return '<1m';
+  const minutes = Math.floor(total / 60);
   const hours = Math.floor(minutes / 60);
-  return hours ? `${hours}h ${String(minutes % 60).padStart(2, '0')}m` : `${minutes}m`;
+  const main = hours ? `${hours}h ${String(minutes % 60).padStart(2, '0')}m` : `${minutes}m`;
+  return exact && total % 60 ? `${main} ${total % 60}s` : main;
 }
 
-function change(current, previous, comparable, { label, higher, lower, empty, recorded }) {
-  if (!current && !previous) return empty;
-  if (!comparable) return 'Earlier records are limited.';
-  if (!previous) return recorded;
-  const percent = Math.round(Math.abs(current - previous) / previous * 100);
-  if (!percent) return current === previous ? `${label} unchanged from the previous 7 days.`
-    : `${label} within 1% of the previous 7 days.`;
-  return `${percent}% ${current > previous ? higher : lower} than the previous 7 days.`;
+function dateRange(days) {
+  const first = days[0].date;
+  const last = days.at(-1).date;
+  if (+first === +last) return longDate.format(last);
+  const start = (first.getFullYear() === last.getFullYear() ? shortDate : longDate).format(first);
+  return `${start} – ${longDate.format(last)}`;
 }
 
-function chart(days, kind, getValue, describe) {
-  const values = days.map(getValue);
-  const top = Math.max(1, ...values);
-  const description = days.map((day, index) => `${shortDate.format(day.date)}, ${describe(values[index])}`).join('; ');
-  let marks;
-  if (kind === 'pace') {
-    const points = values.map((value, index) => value == null ? null : { x: 20 + index * 40, y: 48 - value / top * 40 });
-    marks = `<svg class="reading-activity-trend" viewBox="0 0 280 54" preserveAspectRatio="none" aria-hidden="true">
-      ${points.map((point, index) => point && points[index - 1] ? `<line x1="${points[index - 1].x}" y1="${points[index - 1].y}" x2="${point.x}" y2="${point.y}" vector-effect="non-scaling-stroke"/>` : '').join('')}
-      ${points.map(point => point ? `<circle cx="${point.x}" cy="${point.y}" r="2.8"/>` : '').join('')}
-    </svg>`;
-  } else {
-    marks = `<div class="reading-activity-marks" aria-hidden="true">${values.map(value => `<span class="${value ? 'has-activity' : ''}" style="--bar:${value / top * 100}%"></span>`).join('')}</div>`;
+function detailAttributes(text) {
+  return `data-activity-detail="${esc(text)}" aria-label="${esc(text.replaceAll('\n', '. '))}"`;
+}
+
+function metric(label, current, previous, previousRange, {
+  format = figure, comparable = true, value = format(current), live = false
+} = {}) {
+  const percent = live ? null : percentageChange(current, previous, comparable);
+  const badge = percent == null ? '' : `${percent > 0 ? '+' : percent < 0 ? '−' : ''}${number.format(Math.abs(percent))}%`;
+  const direction = percent > 0 ? 'up' : percent < 0 ? 'down' : 'flat';
+  const details = `${label}: ${format(current, true)}\nPrevious (${previousRange}): ${format(previous, true)}\nChange: ${badge}`;
+  return `<div><div class="reading-activity-figure"><strong>${esc(value)}</strong>
+    ${badge ? `<button type="button" class="reading-activity-change is-${direction}" ${detailAttributes(details)}>${badge}</button>` : ''}</div>
+    <span class="reading-activity-metric-label">${label}</span></div>`;
+}
+
+function mark(detail, index, attributes = '') {
+  return `<button type="button" data-activity-mark ${detailAttributes(detail)} tabindex="${index === 0 ? 0 : -1}" ${attributes}></button>`;
+}
+
+function dateLabels(days, elapsed = false) {
+  const shown = days.length <= 7 ? days.map((_, index) => index)
+    : Array.from({ length: 5 }, (_, index) => Math.round(index * (days.length - 1) / 4));
+  return `<div class="reading-activity-axis" aria-hidden="true">${days.map((day, index) => {
+    if (!shown.includes(index)) return '';
+    const left = 100 * (index + .5) / days.length;
+    return `<span style="--x:${left}%">${elapsed ? index + 1 : (days.length === 7 ? weekday : shortDate).format(day.date)}</span>`;
+  }).join('')}</div>`;
+}
+
+function chart(label, contents) {
+  return `<div class="reading-activity-chart" role="group" aria-label="${label}">${contents}</div>`;
+}
+
+function timeChart(days) {
+  const top = Math.max(1, ...days.map(day => day.seconds));
+  return chart('Daily reading time', `<div class="reading-activity-bands reading-activity-plot" style="--columns:${days.length}">
+    ${days.map((day, index) => mark(`${longDate.format(day.date)}\n${duration(day.seconds, true)} reading time`, index,
+      `class="reading-activity-bar${day.seconds ? ' has-activity' : ''}" style="--bar:${day.seconds / top * 100}%"`)).join('')}
+    </div>${dateLabels(days)}`);
+}
+
+const pointX = (index, count) => (index + .5) / count * 1000;
+const path = points => points.map(([x, y], index) => `${index ? 'L' : 'M'}${x} ${y}`).join(' ');
+const plot = (svg, buttons, count) => `<div class="reading-activity-plot">
+  <svg class="reading-activity-trend" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">${svg}</svg>
+  <div class="reading-activity-bands reading-activity-targets" style="--columns:${count}">${buttons}</div>
+  </div>`;
+
+function pagesChart(current, previous, hasHistory) {
+  const thisSeries = cumulativeReadingPages(current);
+  const pastSeries = hasHistory ? cumulativeReadingPages(previous) : [];
+  const days = current.length >= previous.length || !hasHistory ? current : previous;
+  const count = days.length;
+  const top = Math.max(1, thisSeries.at(-1).cumulative, pastSeries.at(-1)?.cumulative || 0);
+  const coords = series => [[0, 97], ...series.map((day, index) => [pointX(index, count), 97 - day.cumulative / top * 90])];
+  const solid = coords(thisSeries);
+  const dashed = coords(pastSeries);
+  const svg = `<path class="reading-activity-area" d="${path(solid)} L${solid.at(-1)[0]} 97 Z"/>
+    <path class="reading-activity-line" d="${path(solid)}"/>
+    ${hasHistory ? `<path class="reading-activity-line is-previous" d="${path(dashed)}"/>` : ''}`;
+  const describe = (label, day) => `${label} · ${longDate.format(day.date)}\n${figure(day.pages)} pages that day · ${figure(day.cumulative)} cumulative`;
+  const buttons = days.map((_, index) => {
+    const details = [
+      thisSeries[index] && describe('Current', thisSeries[index]),
+      pastSeries[index] && describe('Previous', pastSeries[index])
+    ].filter(Boolean);
+    return mark(details.join('\n'), index);
+  }).join('');
+  return chart('Cumulative pages by elapsed day', `${plot(svg, buttons, count)}${dateLabels(days, true)}
+    <div class="reading-activity-legend"><span class="current-series">Current</span>
+    ${hasHistory ? '<span class="previous-series">Previous</span>' : '<span>Previous data unavailable</span>'}
+    <span class="elapsed-days">Elapsed day</span></div>`);
+}
+
+function consistencyChart(days, selection, today) {
+  const describe = day => `${longDate.format(day.date)}\n${duration(day.seconds, true)} reading time · ${figure(day.pages)} pages · ${day.sessions} ${day.sessions === 1 ? 'session' : 'sessions'} completed`;
+  if (selection === defaultReadingPeriod) {
+    return chart('Daily reading activity', `<div class="reading-activity-bands reading-activity-strip" style="--columns:7">
+      ${days.map((day, index) => mark(describe(day), index, `data-level="${day.seconds || day.pages ? 4 : 0}"`)).join('')}
+      </div>${dateLabels(days)}`);
   }
-  return `<div class="reading-activity-chart reading-activity-chart--${kind}" role="img" aria-label="${esc(description)}">${marks}<div class="reading-activity-chart-labels" aria-hidden="true">${days.map(day => `<span>${weekday.format(day.date)}</span>`).join('')}</div></div>`;
+  const cells = readingCalendar(days, today, selection === 'month-to-date');
+  const months = days.filter((day, index) => !index || day.date.getDate() === 1).map(day => month.format(day.date)).join(' – ');
+  let index = 0;
+  return chart('Reading calendar, Monday to Sunday', `<div class="reading-activity-calendar">
+    <div class="reading-activity-calendar-header"><span>${months}</span>
+      <span class="reading-activity-legend" aria-label="Less to more reading time">Less ${[0, 1, 2, 3, 4].map(level => `<i data-level="${level}" aria-hidden="true"></i>`).join('')} More</span>
+    </div>
+    <div class="reading-activity-calendar-grid">
+      ${weekdays.map(day => `<span aria-hidden="true">${day}</span>`).join('')}
+      ${cells.map(cell => cell.day ? mark(describe(cell.day), index++, `data-level="${cell.level}"`)
+        : `<span ${cell.future ? 'class="is-future" title="Future date"' : ''} aria-hidden="true"></span>`).join('')}
+    </div></div>`);
 }
 
-function card(index, value, label, secondary, secondaryLabel, graph, comparison) {
+function paceChart(days) {
+  const values = days.map(day => hourlyPace(day.timedPages, day.paceSeconds));
+  const { min, max } = readingPaceScale(values);
+  const points = values.map((value, i) => value == null ? null : [pointX(i, days.length), 93 - (value - min) / (max - min) * 86]);
+  const references = [7, 50, 93].map(y => `<path class="reading-activity-reference" d="M0 ${y} H1000"/>`).join('');
+  const lines = points.map((point, index) => point && points[index - 1]
+    ? `<path class="reading-activity-line" d="${path([points[index - 1], point])}"/>` : '').join('');
+  const buttons = days.map((day, index) => {
+    const rate = values[index];
+    const text = rate == null ? 'No recorded pace' : `${figure(rate)} pages per hour`;
+    const marker = rate == null ? '' : `class="reading-activity-point" style="--y:${points[index][1]}%"`;
+    return mark(`${longDate.format(day.date)}\n${text}`, index, marker);
+  }).join('');
+  return chart('Daily reading pace', `<div class="reading-activity-pace">
+    <div class="reading-activity-pace-axis" aria-hidden="true"><span>${figure(max)}</span><span>${figure((min + max) / 2)}</span><span>${figure(min)}</span></div>
+    <div>${plot(references + lines, buttons, days.length)}${dateLabels(days)}</div>
+    ${points.every(point => !point) ? '<p class="reading-activity-no-pace">No recorded pace</p>' : ''}
+    </div>`);
+}
+
+function card(index, metrics, graph) {
   return `<article class="hero reading-activity-card" aria-label="${titles[index]}">
     <h3 class="eyebrow">${titles[index]}</h3>
-    <div class="reading-activity-metrics">
-      <div><strong>${esc(value)}</strong><span>${label}</span></div>
-      <div><strong>${esc(secondary)}</strong><span>${secondaryLabel}</span></div>
-    </div>
-    ${graph}
-    <p class="reading-activity-comparison">${comparison}</p>
+    <div class="reading-activity-metrics" style="--columns:${metrics.length}">${metrics.join('')}</div>
+    ${graph}<p class="reading-activity-detail" role="status" hidden></p>
   </article>`;
 }
 
-export function readingActivitySection(activity, now = new Date()) {
+export function readingActivitySection(activity, now = new Date(), selection = readReadingPeriod()) {
   const heading = '<div class="section-header"><h2 id="reading-activity-title">Reading activity</h2></div>';
   if (!activity) return `<section class="section" id="reading-activity" aria-labelledby="reading-activity-title">${heading}<div class="empty-shelf" role="status">${activity === null ? 'Loading reading activity…' : 'Reading activity is temporarily unavailable.'}</div></section>`;
-  const { current, previous, streak, timeComparable, pagesComparable } = weeklyReadingActivity(activity, now);
-  const dateStart = current.days[0].date;
-  const dateEnd = current.days.at(-1).date;
-  const period = `${(dateStart.getFullYear() === dateEnd.getFullYear() ? shortDate : longDate).format(dateStart)} – ${longDate.format(dateEnd)}`;
-  const timeComment = change(current.seconds, previous.seconds, timeComparable, {
-    label: 'Reading time', higher: 'more reading time', lower: 'less reading time',
-    empty: 'No reading time recorded in either period.', recorded: 'No reading time recorded in the previous 7 days.'
-  });
-  const pagesComment = change(current.pages, previous.pages, pagesComparable, {
-    label: 'Pages read', higher: 'more pages', lower: 'fewer pages',
-    empty: 'No page increases recorded in either period.', recorded: 'No page increases recorded in the previous 7 days.'
-  });
-  const consistencyComment = !current.activeDays && !previous.activeDays ? 'No activity recorded in either period.'
-    : !(timeComparable || pagesComparable) ? 'Earlier records are limited.'
-      : `${current.activeDays} recorded reading ${current.activeDays === 1 ? 'day' : 'days'} compared with ${previous.activeDays} in the previous 7 days.`;
-  const paceDifference = current.pace != null && previous.pace != null
-    ? Math.round(current.pace - previous.pace) : null;
-  const paceComment = current.pace == null ? 'No measurable timed page progress in this period.'
-    : paceDifference == null ? 'No comparable pace recorded in the previous 7 days.'
-      : paceDifference === 0 ? 'Average reading pace within 1 page per hour of the previous 7 days.'
-        : `Average reading pace was ${Math.abs(paceDifference)} ${Math.abs(paceDifference) === 1 ? 'page' : 'pages'} per hour ${paceDifference > 0 ? 'higher' : 'lower'}.`;
+  const { current, previous, previousCutoff, streak, timeComparable, pagesComparable } = readingActivityReport(activity, selection, now);
+  const period = dateRange(current.days);
+  const previousRange = dateRange(previous.days) + (previousCutoff ? ` through ${clock.format(previousCutoff)} local time` : '');
+  const count = current.days.length;
+  const priorCount = previous.days.length;
+  const compare = (label, value, prior, options) => metric(label, value, prior, previousRange, options);
+  const priorActiveRate = previous.activeDays / priorCount * 100;
+  const currentActiveRate = current.activeDays / count * 100;
   const cards = [
-    card(0, duration(current.seconds / 7), 'Per calendar day', duration(current.seconds), 'Total time',
-      chart(current.days, 'bars', day => day.seconds, value => value ? duration(value) : 'no time recorded'), timeComment),
-    card(1, number.format(current.pages / 7), 'Pages per calendar day', number.format(current.pages), 'Total pages',
-      chart(current.days, 'bars', day => day.pages, value => value ? `${value} ${value === 1 ? 'page' : 'pages'}` : 'no page increase recorded'), pagesComment),
-    card(2, `${current.activeDays} / 7`, 'Active reading days', String(streak), streak === 1 ? 'Day streak' : 'Days in current streak',
-      chart(current.days, 'calendar', day => Number(day.seconds > 0 || day.pages > 0), value => value ? 'activity recorded' : 'no activity recorded'), consistencyComment),
-    card(3, current.pace == null ? '—' : number.format(current.pace), 'Pages per hour', duration(current.meanSessionSeconds), 'Average session',
-      chart(current.days, 'pace', day => hourlyPace(day.timedPages, day.paceSeconds), value => value == null ? 'no pace recorded' : `${number.format(value)} pages per hour`), paceComment)
+    card(0, [
+      compare('Per day', current.seconds / count, previous.seconds / priorCount, { format: duration, comparable: timeComparable }),
+      compare('Total time', current.seconds, previous.seconds, { format: duration, comparable: timeComparable }),
+      compare('Per session', current.meanSessionSeconds, previous.meanSessionSeconds, { format: duration })
+    ], timeChart(current.days)),
+    card(1, [
+      compare('Per day', current.pages / count, previous.pages / priorCount, { comparable: pagesComparable }),
+      compare('Total pages', current.pages, previous.pages, { comparable: pagesComparable }),
+      compare('Per session', current.meanSessionPages, previous.meanSessionPages)
+    ], pagesChart(current.days, previous.days, pagesComparable || previous.pages > 0)),
+    card(2, [
+      compare('Active reading days', currentActiveRate, priorActiveRate, {
+        format: value => `${figure(value)}% active`, value: `${current.activeDays} / ${count} days`,
+        comparable: timeComparable || pagesComparable
+      }),
+      compare('Current streak · live', streak, null, { value: `${streak} ${streak === 1 ? 'day' : 'days'}`, live: true })
+    ], consistencyChart(current.days, selection, localDay(now))),
+    card(3, [compare('Pages per hour', current.pace, previous.pace)], paceChart(current.days))
   ];
-  return `<section class="section" id="reading-activity" aria-labelledby="reading-activity-title">
-    ${heading}<p class="reading-activity-period" id="reading-activity-period">${period}</p>
+  return `<section class="section" id="reading-activity" aria-labelledby="reading-activity-title" data-period="${selection}">
+    ${heading}<button type="button" class="reading-activity-period" id="reading-activity-period"
+      popovertarget="reading-activity-period-options" aria-label="${period}, ${readingPeriods[selection]}. Choose reporting period">${period}</button>
+    <div class="reading-activity-period-options" id="reading-activity-period-options" popover aria-label="Reporting period">
+      ${Object.entries(readingPeriods).map(([key, label]) => `<button type="button" data-activity-period="${key}"
+        aria-pressed="${key === selection}">${label}</button>`).join('')}
+      <p>Previous: ${previousRange}</p>
+      ${previousCutoff ? '<p>Today and the comparison end date use the same local time.</p>' : ''}
+    </div>
     <div class="reading-activity-track" id="reading-activity-track" tabindex="0" role="group" aria-label="Reading activity cards" aria-describedby="reading-activity-period">
       ${cards.join('')}
     </div>
