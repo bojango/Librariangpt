@@ -23,7 +23,7 @@ import { recommendationsView } from './views/recommendations.js';
 import { bookDetailView, completionValues } from './views/book-detail.js';
 import { readingActivitySection } from './views/reading-activity.js';
 import { attachReadingActivityCarousel } from './features/reading-activity-carousel.js';
-import { localDay, offsetLocalDay, readingActivityData } from './utils/reading-activity.js';
+import { localDay, offsetLocalDay, readingActivityData, saveReadingPeriod } from './utils/reading-activity.js';
 import { closeModal, showModal, toast } from './ui/feedback.js';
 import { openAddBook } from './features/add-book.js';
 import { addToWishlist, confirmPause, openCollectionStatus, openCoverPicker, openDnf, openFinish, openPageCount, openProgress, openReview, openStart, refreshMetadata } from './features/reading-actions.js';
@@ -374,7 +374,7 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
     for (const row of activationRoot.querySelectorAll('.shelf, .upnext-row, .recommended-row')) row.scrollLeft = homeShelfPositions.get(shelfKey(row)) || 0;
   }
   const activitySection = activationRoot.querySelector('#reading-activity');
-  attachReadingActivityCarousel(activitySection, readingActivityIndex);
+  attachReadingActivityCarousel(activitySection, readingActivityIndex, selectReadingActivityPeriod);
   if (activitySection) checkActivityVisibility();
   activateAwardLogos(activationRoot);
   animateProgress(activationRoot, previousProgress);
@@ -790,19 +790,27 @@ function activeReadingCard() {
   return index < 0 ? readingActivityIndex : index;
 }
 
-function updateReadingActivity() {
+function selectReadingActivityPeriod(selection) {
+  saveReadingPeriod(selection);
+  updateReadingActivity(true);
+}
+
+function updateReadingActivity(focusPeriod = false) {
   const home = app.querySelector('#reading-activity');
   if (home) {
     readingActivityIndex = activeReadingCard();
     const dots = [...home.querySelectorAll('.reading-activity-dots button')];
     const focusIndex = dots.indexOf(document.activeElement);
     const trackFocused = document.activeElement?.id === 'reading-activity-track';
+    const periodFocused = document.activeElement?.id === 'reading-activity-period';
     const template = document.createElement('template');
     template.innerHTML = readingActivitySection(store.value.readingActivity);
     const next = template.content.firstElementChild;
     home.replaceWith(next);
-    attachReadingActivityCarousel(next, readingActivityIndex);
-    if (trackFocused) next.querySelector('.reading-activity-track')?.focus({ preventScroll: true });
+    attachReadingActivityCarousel(next, readingActivityIndex, selectReadingActivityPeriod);
+    if (focusPeriod || periodFocused) {
+      next.querySelector('#reading-activity-period')?.focus({ preventScroll: true });
+    } else if (trackFocused) next.querySelector('.reading-activity-track')?.focus({ preventScroll: true });
     else if (focusIndex >= 0) next.querySelectorAll('.reading-activity-dots button')[focusIndex]?.focus({ preventScroll: true });
   }
   const date = app.querySelector('[data-finish-date]');

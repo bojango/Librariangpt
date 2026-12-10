@@ -6,6 +6,31 @@ const validDate = value => value ? Date.parse(value) : NaN;
 const page = value => Number.isSafeInteger(value) && value >= 0;
 const sum = (rows, field) => rows.reduce((total, row) => total + row[field], 0);
 
+export const readingPeriods = Object.freeze({
+  'last-7': 'Last 7 days',
+  'last-30': 'Last 30 days',
+  'last-month': 'Last month',
+  'month-to-date': 'Month to date'
+});
+export const defaultReadingPeriod = 'last-7';
+const periodKey = 'reading-room-activity-period';
+let selectedReadingPeriod;
+
+export function readReadingPeriod() {
+  if (selectedReadingPeriod) return selectedReadingPeriod;
+  try {
+    const selection = localStorage.getItem(periodKey);
+    if (Object.hasOwn(readingPeriods, selection)) return selection;
+  } catch { /* Storage can be disabled. */ }
+  return defaultReadingPeriod;
+}
+
+export function saveReadingPeriod(selection) {
+  if (!Object.hasOwn(readingPeriods, selection)) return;
+  selectedReadingPeriod = selection;
+  try { localStorage.setItem(periodKey, selection); } catch { /* Keep the in-memory selection. */ }
+}
+
 export function localDay(date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
@@ -25,7 +50,7 @@ export function readingActivityData({ timers, logs, attempts }, now = new Date()
   function dayAt(time) {
     const date = localDay(new Date(time));
     const key = +date;
-    if (!days.has(key)) days.set(key, { date, seconds: 0, pages: 0, timedPages: 0, paceSeconds: 0, sessions: 0, sessionSeconds: 0 });
+    if (!days.has(key)) days.set(key, { date, seconds: 0, pages: 0, timedPages: 0, paceSeconds: 0, sessions: 0, sessionSeconds: 0, measuredPageSessions: 0 });
     return days.get(key);
   }
 
@@ -97,16 +122,17 @@ export function readingActivityData({ timers, logs, attempts }, now = new Date()
         timed.push(sample);
         day.timedPages += measuredPages;
         day.paceSeconds += seconds;
+        day.measuredPageSessions++;
       }
     }
   }
-  return { days, timed, timeSince, pagesSince, byAttempt };
+  return { days, timed, timeSince, pagesSince, byAttempt, source: { timers, logs, attempts } };
 }
 
 function windowDays(activity, endDay, count) {
   return Array.from({ length: count }, (_, index) => {
     const date = offsetLocalDay(endDay, index - count + 1);
-    return activity.days.get(+date) || { date, seconds: 0, pages: 0, timedPages: 0, paceSeconds: 0, sessions: 0, sessionSeconds: 0 };
+    return activity.days.get(+date) || { date, seconds: 0, pages: 0, timedPages: 0, paceSeconds: 0, sessions: 0, sessionSeconds: 0, measuredPageSessions: 0 };
   });
 }
 
@@ -117,17 +143,43 @@ function summarise(days) {
   const seconds = sum(days, 'seconds');
   const pages = sum(days, 'pages');
   const sessions = sum(days, 'sessions');
+  const measuredPageSessions = sum(days, 'measuredPageSessions');
   return {
     days, seconds, pages, activeDays: days.filter(active).length,
     pace: hourlyPace(sum(days, 'timedPages'), sum(days, 'paceSeconds')),
-    meanSessionSeconds: sessions ? sum(days, 'sessionSeconds') / sessions : null
+    meanSessionSeconds: sessions ? sum(days, 'sessionSeconds') / sessions : null,
+    meanSessionPages: measuredPageSessions ? sum(days, 'timedPages') / measuredPageSessions : null
   };
 }
 
-export function weeklyReadingActivity(activity, now = new Date()) {
+export function readingPeriodWindows(selection, now = new Date()) {
   const today = localDay(now);
-  const current = summarise(windowDays(activity, today, 7));
-  const previous = summarise(windowDays(activity, offsetLocalDay(today, -7), 7));
+  const year = today.getFullYear();
+  const month = today.getMonth();
+  const lastMonthEnd = new Date(year, month, 0);
+  if (selection === 'last-month') {
+    const earlierMonthEnd = new Date(year, month - 1, 0);
+    return { end: lastMonthEnd, count: lastMonthEnd.getDate(), previousEnd: earlierMonthEnd, previousCount: earlierMonthEnd.getDate() };
+  }
+  const count = selection === 'month-to-date' ? today.getDate() : selection === 'last-30' ? 30 : 7;
+  const previousCount = selection === 'month-to-date' ? Math.min(count, lastMonthEnd.getDate()) : count;
+  const previousEnd = selection === 'month-to-date' ? new Date(year, month - 1, previousCount) : offsetLocalDay(today, -count);
+  let previousCutoff;
+  if (previousCount === count) {
+    previousCutoff = new Date(+previousEnd);
+    previousCutoff.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
+    // A skipped DST hour can move the local clock forward. Keep it within the selected date.
+    previousCutoff = new Date(Math.min(+previousCutoff, +offsetLocalDay(previousEnd, 1) - 1));
+  }
+  return { end: today, count, previousEnd, previousCount, previousCutoff };
+}
+
+export function readingActivityReport(activity, selection = defaultReadingPeriod, now = new Date()) {
+  const today = localDay(now);
+  const { end, count, previousEnd, previousCount, previousCutoff } = readingPeriodWindows(selection, now);
+  const previousActivity = previousCutoff ? readingActivityData(activity.source, previousCutoff) : activity;
+  const current = summarise(windowDays(activity, end, count));
+  const previous = summarise(windowDays(previousActivity, previousEnd, previousCount));
   const previousStart = +previous.days[0].date;
   let streakDay = active(activity.days.get(+today)) ? today : offsetLocalDay(today, -1);
   let streak = 0;
@@ -136,10 +188,60 @@ export function weeklyReadingActivity(activity, now = new Date()) {
     streakDay = offsetLocalDay(streakDay, -1);
   }
   return {
-    current, previous, streak,
+    current, previous, previousCutoff, streak,
     timeComparable: +localDay(new Date(activity.timeSince)) <= previousStart,
     pagesComparable: +localDay(new Date(activity.pagesSince)) <= previousStart
   };
+}
+
+export function weeklyReadingActivity(activity, now = new Date()) {
+  return readingActivityReport(activity, defaultReadingPeriod, now);
+}
+
+export function percentageChange(current, previous, comparable = true) {
+  if (!comparable || !Number.isFinite(current) || !Number.isFinite(previous) || previous <= 0) return null;
+  const difference = current - previous;
+  const percent = Math.round(Math.abs(difference) / previous * 100);
+  return percent * Math.sign(difference) || 0;
+}
+
+export function cumulativeReadingPages(days) {
+  let cumulative = 0;
+  return days.map(day => ({ ...day, cumulative: cumulative += day.pages }));
+}
+
+export function readingHeatLevel(seconds) {
+  if (seconds <= 0) return 0;
+  if (seconds < 15 * 60) return 1;
+  if (seconds < 30 * 60) return 2;
+  return seconds < 60 * 60 ? 3 : 4;
+}
+
+export function readingCalendar(days, today, throughMonthEnd = false) {
+  const mondayIndex = date => (date.getDay() + 6) % 7;
+  const start = offsetLocalDay(days[0].date, -mondayIndex(days[0].date));
+  const last = days.at(-1).date;
+  const end = throughMonthEnd ? new Date(last.getFullYear(), last.getMonth() + 1, 0) : last;
+  const sunday = offsetLocalDay(end, 6 - mondayIndex(end));
+  const byDate = new Map(days.map(day => [+day.date, day]));
+  const cells = [];
+  for (let date = start; date <= sunday; date = offsetLocalDay(date, 1)) {
+    const day = byDate.get(+date);
+    cells.push({ date, day, future: date > today, level: day ? readingHeatLevel(day.seconds) : 0 });
+  }
+  return cells;
+}
+
+export function readingPaceScale(values) {
+  const observed = values.filter(value => value != null);
+  if (!observed.length) return { min: 0, max: 10 };
+  const lowest = Math.min(...observed);
+  const highest = Math.max(...observed);
+  const padding = Math.max(5, highest * 0.15, (highest - lowest) * 0.12);
+  const roughStep = (highest - Math.max(0, lowest - padding) + padding) / 3;
+  const magnitude = 10 ** Math.floor(Math.log10(roughStep));
+  const step = ([1, 2, 5, 10].find(value => value >= roughStep / magnitude) || 10) * magnitude;
+  return { min: Math.max(0, Math.floor((lowest - padding) / step) * step), max: Math.ceil((highest + padding) / step) * step };
 }
 
 function median(sorted) {
