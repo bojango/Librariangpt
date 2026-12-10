@@ -2814,3 +2814,104 @@ html[data-theme="reading-room"] body .sidebar-panel .btn.btn-danger {
   outline:2px solid var(--text);
   outline-offset:2px;
 }
+
+/* Home reading activity */
+#reading-activity { min-width: 0; }
+#reading-activity .section-header { margin-bottom: 6px !important; }
+.reading-activity-period { margin: 0 0 13px; color: var(--muted); font-size: 12px; }
+.reading-activity-track {
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding-block: 2px 12px;
+}
+.reading-activity-track::-webkit-scrollbar { display: none; }
+.reading-activity-track > .reading-activity-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) !important;
+  align-content: start;
+  align-items: baseline;
+  gap: 13px !important;
+  flex: 0 0 100%;
+  padding: clamp(15px, 3vw, 23px) !important;
+  min-height: 0 !important;
+  min-width: 0;
+  margin: 0 !important;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+.reading-activity-card .eyebrow { margin: 0; }
+.reading-activity-metrics { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; }
+.reading-activity-metrics strong {
+  display: block;
+  margin-bottom: 4px;
+  font: 500 clamp(27px, 6vw, 38px)/1 var(--font-heading, Georgia, serif);
+  letter-spacing: -.04em;
+  color: var(--text);
+}
+.reading-activity-metrics > :last-child strong { font-size: clamp(22px, 5vw, 29px); }
+.reading-activity-metrics span {
+  display: block;
+  color: var(--muted);
+  font: 650 9px/1.3 var(--font-body, system-ui, sans-serif);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.reading-activity-chart {
+  --reading-activity-mark: color-mix(in srgb, var(--text) 82%, #28292a);
+  display: grid;
+  grid-template-rows: 48px auto;
+  gap: 6px;
+}
+.reading-activity-marks,
+.reading-activity-chart-labels { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; }
+.reading-activity-marks { align-items: end; justify-items: center; }
+.reading-activity-marks > span {
+  width: min(48%, 27px);
+  height: max(2px, var(--bar));
+  border-radius: 2px;
+  background: var(--reading-activity-mark);
+  opacity: .22;
+}
+.reading-activity-marks > .has-activity { opacity: .92; }
+.reading-activity-chart--calendar .reading-activity-marks { align-items: center; }
+.reading-activity-chart--calendar .reading-activity-marks > span { height: 23px; width: 23px; border-radius: var(--control-radius); }
+.reading-activity-chart-labels { color: var(--muted); font-size: 10px; }
+.reading-activity-trend { display: block; width: 100%; height: 100%; fill: var(--reading-activity-mark); }
+.reading-activity-trend line { stroke: var(--reading-activity-mark); stroke-width: 1.5px; }
+.reading-activity-comparison { color: var(--muted); font-size: 12px; line-height: 1.38; margin: 0; }
+.reading-activity-dots { display: flex; justify-content: center; margin-top: -5px; }
+.reading-activity-dots button {
+  display: grid;
+  place-items: center;
+  appearance: none;
+  width: 36px;
+  height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.reading-activity-dots button::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .28;
+}
+.reading-activity-dots button[aria-current="true"]::before { opacity: 1; }
+.reading-activity-dots button:focus-visible,
+.reading-activity-track:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+
+/* Use the same book-stat treatment in custom light and dark palettes. */
+html[data-theme="reading-room"] :is(.reading-activity-card, .reading-stats-grid > div) {
+  background-color: color-mix(in srgb, var(--panel) 55%, transparent) !important;
+  border-color: color-mix(in srgb, var(--line) 44%, transparent) !important;
+}
+html[data-theme="reading-room"] :is(.reading-activity-card .eyebrow, .reading-stats-grid small) { color: var(--muted) !important; }
+html[data-theme="reading-room"] .reading-stats-grid strong { color: var(--text) !important; }
+html[data-theme="reading-room"] :is(#reading-activity .section-header h2, .reading-stats > h2) { color: var(--text) !important; }

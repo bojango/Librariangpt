@@ -6,7 +6,7 @@ import { attachSessionDisplay, createNfcLifecycleCheck } from './features/readin
 import { attachSessionBookPicker, sessionBookPickerMarkup } from './features/session-book-picker.js';
 import { chrome } from './ui/chrome.js';
 import { openNfcBookmarks } from './features/nfc-bookmark.js';
-import { clearRequestDedupe, editUpNext, invoke, loadBookDetail, loadCurrentChapters, loadLibraryBooks, loadLibraryBookSummary, loadReaderProfile, loadReadingHistory, loadReadingRecords, loadReadingTimeSessions, loadRecommendations, loadTasteProfile, loadUpNext, refreshUpNextPlanner, rpc, setDataDiagnosticHook, signedAvatarUrl, updateReaderProfile, uploadProfileAvatar } from './data/library.js';
+import { clearRequestDedupe, editUpNext, invoke, loadBookDetail, loadCurrentChapters, loadLibraryBooks, loadLibraryBookSummary, loadReaderProfile, loadReadingActivity, loadReadingHistory, loadReadingRecords, loadReadingTimeSessions, loadRecommendations, loadTasteProfile, loadUpNext, refreshUpNextPlanner, rpc, setDataDiagnosticHook, signedAvatarUrl, updateReaderProfile, uploadProfileAvatar } from './data/library.js';
 import { createPresentationCache } from './data/presentation-cache.js';
 import { createAppState } from './state.js';
 import { createRouter, parseRoute } from './router.js';
@@ -20,7 +20,10 @@ import { buildCollections, catalogueBook, workRouteId } from './features/collect
 import { addCatalogueToWishlist, addThematicBookToWishlist, changeThematicAddition, changeThematicPath, clearSeriesCatalogue, loadCatalogue, readThematicPaths, saveReadingPath } from './data/collections.js';
 import { profileEditMarkup, profilePhotoActionsMarkup, profileView } from './views/profile.js';
 import { recommendationsView } from './views/recommendations.js';
-import { bookDetailView } from './views/book-detail.js';
+import { bookDetailView, completionValues } from './views/book-detail.js';
+import { readingActivitySection } from './views/reading-activity.js';
+import { attachReadingActivityCarousel } from './features/reading-activity-carousel.js';
+import { localDay, offsetLocalDay, readingActivityData } from './utils/reading-activity.js';
 import { closeModal, showModal, toast } from './ui/feedback.js';
 import { openAddBook } from './features/add-book.js';
 import { addToWishlist, confirmPause, openCollectionStatus, openCoverPicker, openDnf, openFinish, openPageCount, openProgress, openReview, openStart, refreshMetadata } from './features/reading-actions.js';
@@ -102,6 +105,11 @@ const pendingGroups = new Map();
 const loadedGroups = new Map();
 let homeCovers = null;
 let homeShelfPositions = new Map();
+let readingActivityIndex = 0;
+let activitySource = null;
+let activityCalendar = '';
+let activityMidnight;
+let activityVisibilityFrame;
 let libraryIsCached = false;
 let lastLibraryValidation = 0;
 const dirtyBooks = new Set();
@@ -325,6 +333,7 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
   }
   const coverPool = enteringHome && homeCovers ? homeCovers : reuseCovers ? collectCoverImages(app) : null;
   if (enteringHome) homeCovers = null;
+  if (homeActuallyRendered) readingActivityIndex = activeReadingCard();
   const oldTimeline = app.querySelector('[data-journey-timeline]');
   const timelinePosition = oldTimeline?.scrollLeft;
   if (tracing) diagnostics.event('paint_start', { route: store.value.route.name, render_mode: renderMode, restore_requested: Boolean(restore), preserve_scroll: Number.isFinite(preserveScroll), old_cover_count: oldCoverCount });
@@ -364,6 +373,9 @@ function paint(html, { restore = false, restoreY: requestedRestoreY = null, pres
   if (enteringHome) {
     for (const row of activationRoot.querySelectorAll('.shelf, .upnext-row, .recommended-row')) row.scrollLeft = homeShelfPositions.get(shelfKey(row)) || 0;
   }
+  const activitySection = activationRoot.querySelector('#reading-activity');
+  attachReadingActivityCarousel(activitySection, readingActivityIndex);
+  if (activitySection) checkActivityVisibility();
   activateAwardLogos(activationRoot);
   animateProgress(activationRoot, previousProgress);
   const timeline = activationRoot.querySelector('[data-journey-timeline]');
@@ -555,6 +567,7 @@ async function renderRoute(route, { mode = 'navigation', detail = null, restoreY
         return;
       }
       show(nextDetail);
+      if (!nextDetail.external && nextDetail.book.overall_status === 'Currently Reading') void loadActivityStats();
       presentationCache?.write(`book:${route.bookId}`, nextDetail);
       diagnostics.event('route_render_complete', { route: route.name, mode, render_generation: version });
       if (!nextDetail.external) maybeEnrich(nextDetail, version);
@@ -761,6 +774,77 @@ function loadGroup(name, fetchData, apply, onFailure = () => {}) {
   return pending;
 }
 
+function checkActivityVisibility() {
+  if (store.value.route.name !== 'home' || activityVisibilityFrame != null
+    || pendingGroups.has('reading-activity') || Date.now() - (loadedGroups.get('reading-activity') ?? -Infinity) < 30_000) return;
+  activityVisibilityFrame = requestAnimationFrame(() => {
+    activityVisibilityFrame = null;
+    const rect = app.querySelector('#reading-activity')?.getBoundingClientRect();
+    if (rect && rect.top < innerHeight && rect.bottom > 0) void loadActivityStats();
+  });
+}
+
+function activeReadingCard() {
+  const dots = [...app.querySelectorAll('.reading-activity-dots button')];
+  const index = dots.findIndex(dot => dot.hasAttribute('aria-current'));
+  return index < 0 ? readingActivityIndex : index;
+}
+
+function updateReadingActivity() {
+  const home = app.querySelector('#reading-activity');
+  if (home) {
+    readingActivityIndex = activeReadingCard();
+    const dots = [...home.querySelectorAll('.reading-activity-dots button')];
+    const focusIndex = dots.indexOf(document.activeElement);
+    const trackFocused = document.activeElement?.id === 'reading-activity-track';
+    const template = document.createElement('template');
+    template.innerHTML = readingActivitySection(store.value.readingActivity);
+    const next = template.content.firstElementChild;
+    home.replaceWith(next);
+    attachReadingActivityCarousel(next, readingActivityIndex);
+    if (trackFocused) next.querySelector('.reading-activity-track')?.focus({ preventScroll: true });
+    else if (focusIndex >= 0) next.querySelectorAll('.reading-activity-dots button')[focusIndex]?.focus({ preventScroll: true });
+  }
+  const date = app.querySelector('[data-finish-date]');
+  const days = app.querySelector('[data-reading-days-left]');
+  const book = store.value.detail?.book;
+  if (date && days && book) {
+    const estimate = completionValues(book, store.value.readingActivity);
+    date.textContent = estimate.date;
+    days.textContent = estimate.days;
+  }
+}
+
+function tickActivityCalendar() {
+  clearTimeout(activityMidnight);
+  const now = new Date();
+  const calendar = [+localDay(now), Intl.DateTimeFormat().resolvedOptions().timeZone].join(':');
+  if (activitySource && calendar !== activityCalendar) {
+    store.value.readingActivity = readingActivityData(activitySource, now);
+    updateReadingActivity();
+  }
+  activityCalendar = calendar;
+  activityMidnight = setTimeout(tickActivityCalendar, +offsetLocalDay(now, 1) - +now + 25);
+}
+
+function loadActivityStats({ force = false } = {}) {
+  const route = store.value.route;
+  if (route.name !== 'home' && (route.name !== 'book'
+    || store.value.detail?.routeBookId !== route.bookId
+    || store.value.detail.book?.overall_status !== 'Currently Reading')) return;
+  if (!force && Date.now() - (loadedGroups.get('reading-activity') ?? -Infinity) < 30_000) return;
+  return loadGroup('reading-activity', loadReadingActivity, data => {
+    activitySource = data;
+    activityCalendar = '';
+    tickActivityCalendar();
+  }, () => {
+    loadedGroups.set('reading-activity', Date.now());
+    activitySource = null;
+    store.value.readingActivity = undefined;
+    updateReadingActivity();
+  });
+}
+
 function loadJourneySummaries({ repaint = true } = {}) {
   return loadGroup('journeys', () => readThematicPaths(), paths => {
     const previous = store.value.collectionData;
@@ -948,6 +1032,7 @@ async function refresh({ quiet = false, scope = 'library', bookId = null, mutate
   const current = () => generation === sessionGeneration && revision === dataRevision;
   const started = performance.now();
   diagnostics.event('refresh_start', { scope, book_id: bookId, route: routeAtStart.name });
+  const activityRefresh = loadActivityStats({ force: true });
   try {
     if (scope === 'book' && bookId && (routeAtStart.name !== 'book' || routeAtStart.bookId !== bookId)) {
       const book = await loadLibraryBookSummary(bookId);
@@ -998,6 +1083,8 @@ async function refresh({ quiet = false, scope = 'library', bookId = null, mutate
         if (route.name === 'profile') void refreshActivity({ background: true });
       }
     }
+    await activityRefresh;
+    if (!current()) return;
     diagnostics.event('refresh_complete', { scope, duration_ms: Math.round(performance.now() - started) });
     if (!quiet) toast('Library refreshed.');
   } catch (error) {
@@ -1494,6 +1581,7 @@ app.addEventListener('click', async event => {
       const form = button.closest('.reading-session-finish')?.querySelector('#nfc-finish-form');
       await setTimeSessionKind(button.dataset.nfcSkip, form?.elements.kind?.value || 'reading');
       const result = await finishTimeSession(button.dataset.nfcSkip, null, true);
+      invalidateData();
       router.navigate({ name: 'book', bookId: result.book_id }, { replace: true });
     } catch (error) { button.disabled = false; toast(error.message || 'Could not skip page entry.', true); }
     return;
@@ -1980,6 +2068,9 @@ async function init() {
     presentationCache = null;
     homeCovers = null;
     homeShelfPositions.clear();
+    readingActivityIndex = 0;
+    activitySource = null;
+    clearTimeout(activityMidnight);
     visibleRouteMeasurement = null;
     journeyRequest = journeyMutation = journeyDetail = null;
     store.beginRender();
@@ -1993,7 +2084,7 @@ async function init() {
     dirtyBooks.clear();
     libraryLoadError = null;
     activityLoadVersion += 1;
-    store.update({ collectionData: null, pathDraft: null, pathError: null, pathSaving: false, collectionQuery: '', collectionsLoading: false, showAuthorCollections: false, collectionAddingKey: null, collectionAddError: null, books: [], recommendations: [], aiRecommendations: [], recommendationsStatus: null, queueStatus: null, librarySync: '', upNext: [], chapters: [], profile: null, profileDataStatus: {}, tasteProfile: [], readingHistory: [], readingRecords: null, readingTimeSessions: null, detail: null, profileTab: 'feed', activityFeed: { events: [], loading: false, loaded: false, filter: 'all', cursor: null, hasMore: false, error: null } });
+    store.update({ collectionData: null, pathDraft: null, pathError: null, pathSaving: false, collectionQuery: '', collectionsLoading: false, showAuthorCollections: false, collectionAddingKey: null, collectionAddError: null, books: [], recommendations: [], aiRecommendations: [], recommendationsStatus: null, queueStatus: null, librarySync: '', upNext: [], chapters: [], profile: null, profileDataStatus: {}, tasteProfile: [], readingHistory: [], readingRecords: null, readingTimeSessions: null, readingActivity: null, detail: null, profileTab: 'feed', activityFeed: { events: [], loading: false, loaded: false, filter: 'all', cursor: null, hasMore: false, error: null } });
     preferences = normalisePreferences({});
     applyPreferences(preferences);
     if (diagnostics.isEnabled()) void diagnostics.setUserId(nextUserId).catch(() => {});
@@ -2011,13 +2102,21 @@ async function init() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       void redirectPendingNfcOnResume();
+      tickActivityCalendar();
+      if (store.value.route.name === 'book') void loadActivityStats();
       if (store.value.route.name === 'profile') void refresh({ quiet: true });
       else if (store.value.route.name === 'home' && Date.now() - lastLibraryValidation > 30_000) void refresh({ quiet: true });
       else if (collectionRoute(store.value.route)) { void refreshCollections(); void loadJourneySummaries(); }
       else if(store.value.route.name==='journey') void refreshJourney();
     }
   });
-  window.addEventListener('focus', () => { void redirectPendingNfcOnResume(); });
+  window.addEventListener('focus', () => {
+    tickActivityCalendar();
+    void redirectPendingNfcOnResume();
+  });
+  window.addEventListener('pageshow', tickActivityCalendar);
+  window.addEventListener('scroll', checkActivityVisibility, { passive: true });
+  window.addEventListener('resize', checkActivityVisibility);
   window.addEventListener('online', async () => {
     void redirectPendingNfcOnResume();
     const generation = sessionGeneration;

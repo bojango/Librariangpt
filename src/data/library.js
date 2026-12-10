@@ -53,13 +53,14 @@ export function clearRequestDedupe() {
   requests.clear();
 }
 
-export async function loadReadingTimeSessions({ bookId = null } = {}, client = supabase) {
+export async function loadReadingTimeSessions({ bookId = null, includeProgress = false } = {}, client = supabase) {
   const sessions = [];
   const pageSize = 1000;
   // Supabase caps select responses; page through every completed reading session.
   for (let offset = 0; ; offset += pageSize) {
     let query = client.from('reading_time_sessions')
-      .select('id,book_id,started_at,ended_at,session_kind')
+      .select('id,book_id,started_at,ended_at,session_kind' + (includeProgress
+        ? ',edition_id,reading_session_id,start_page,end_page,progress_state' : ''))
       .eq('session_kind', 'reading').not('ended_at', 'is', null)
       .order('id').range(offset, offset + pageSize - 1);
     if (bookId) query = query.eq('book_id', bookId);
@@ -69,11 +70,30 @@ export async function loadReadingTimeSessions({ bookId = null } = {}, client = s
   }
 }
 
-export async function loadReadingRecords(client = supabase) {
+export async function loadReadingActivity(client = supabase) {
+  async function loadRows(table, columns) {
+    const result = [];
+    for (let offset = 0; ; offset += 1000) {
+      const rows = unwrap(await client.from(table).select(columns).order('id').range(offset, offset + 999));
+      result.push(...rows);
+      if (rows.length < 1000) return result;
+    }
+  }
+  // The complete progress sequence supplies the baseline before each rolling
+  // window, and the full timer history allows streaks longer than 28 days.
+  const [timers, logs, attempts] = await Promise.all([
+    loadReadingTimeSessions({ includeProgress: true }, client),
+    loadRows('progress_logs', 'id,book_id,session_id,page,total_pages_snapshot,logged_at,source'),
+    loadReadingRecords(client, { includeEdition: true })
+  ]);
+  return { timers, logs, attempts };
+}
+
+export async function loadReadingRecords(client = supabase, { includeEdition = false } = {}) {
   const records = [];
   for (let offset = 0; ; offset += 1000) {
     const rows = unwrap(await client.from('reading_sessions')
-      .select('id,book_id,status,current_page,total_pages').order('id').range(offset, offset + 999));
+      .select('id,book_id,status,current_page,total_pages' + (includeEdition ? ',edition_id' : '')).order('id').range(offset, offset + 999));
     records.push(...rows);
     if (rows.length < 1000) return records;
   }

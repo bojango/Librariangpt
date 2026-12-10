@@ -22,6 +22,7 @@ export function createAppState() {
     readingHistory: [],
     readingRecords: null,
     readingTimeSessions: null,
+    readingActivity: null,
     profileTab: 'feed',
     profileDataStatus: {},
     activityFeed: { events: [], loading: false, loaded: false, filter: 'all', cursor: null, hasMore: false, error: null },

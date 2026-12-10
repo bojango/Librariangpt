@@ -1,3 +1,4 @@
+import { completionEstimate } from '../utils/reading-activity.js';
 import { chrome } from '../ui/chrome.js';
 import { bookStatusPills, cover as baseCover, esc, estimatedWordCount, findBookUrl, fmtDate, pagesPerDay, progressPct, progressText, readingDayCount, statusPill } from '../ui/format.js';
 import { formatMetadataLanguage, formatPublicationPlace, selectGoodreadsRating } from '../utils/metadata.js';
@@ -125,7 +126,18 @@ function visibleMetadata(book, external) {
   return rows ? `<section class="visible-metadata"><h2>Book details</h2><div class="visible-metadata-list">${rows}</div></section>` : '';
 }
 
-function readingStats(book, sessions) {
+export function completionValues(book, activity) {
+  const estimate = completionEstimate(book, activity);
+  return estimate ? {
+    date: fmtDate(estimate.finishDate),
+    days: `${estimate.readingDays} ${estimate.readingDays === 1 ? 'day' : 'days'}`
+  } : { date: 'Unavailable', days: 'Unavailable' };
+}
+
+function readingStats(book, sessions, activity) {
+  const estimate = completionValues(book, activity);
+  const estimates = book.overall_status === 'Currently Reading'
+    ? `<div><small>Est. finish date</small><strong data-finish-date>${estimate.date}</strong></div><div><small>Est. reading days left</small><strong data-reading-days-left>${estimate.days}</strong></div>` : '';
   const time = bookReadingTime(sessions, book);
   const timeValue = seconds => sessions == null ? '—' : durationHms(seconds);
   const days = readingDayCount(book.started_at, book.completed_at);
@@ -134,7 +146,7 @@ function readingStats(book, sessions) {
   const length = recordedReadingPageCount(book);
   const dateFinished = book.completed_at ? fmtDate(book.completed_at) : 'Not recorded';
   const value = (n, suffix = '') => n == null ? 'Not recorded' : `${Number.isInteger(n) ? n : n.toFixed(1)}${suffix}`;
-  return `<section class="reading-stats"><h2>Reading stats</h2><div class="reading-stats-grid"><div><small>Started</small><strong>${fmtDate(book.started_at)}</strong></div><div><small>Finished</small><strong>${dateFinished}</strong></div><div><small>Days reading</small><strong>${days == null ? 'Not recorded' : days}</strong></div><div><small>Pages / day</small><strong>${value(perDay)}</strong></div><div><small>Time reading</small><strong>${timeValue(time.totalSeconds)}</strong></div><div><small>Time / day</small><strong>${timeValue(time.perDaySeconds)}</strong></div><div><small>Length</small><strong>${length ? `${length.toLocaleString('en-GB')} pages` : 'Not recorded'}</strong></div><div><small>Est. word count</small><strong>${words == null ? 'Not recorded' : `≈${words.toLocaleString('en-GB')} words`}</strong></div></div></section>`;
+  return `<section class="reading-stats"><h2>Reading stats</h2><div class="reading-stats-grid"><div><small>Started</small><strong>${fmtDate(book.started_at)}</strong></div><div><small>Finished</small><strong>${dateFinished}</strong></div><div><small>Days reading</small><strong>${days == null ? 'Not recorded' : days}</strong></div><div><small>Pages / day</small><strong>${value(perDay)}</strong></div><div><small>Time reading</small><strong>${timeValue(time.totalSeconds)}</strong></div><div><small>Time / day</small><strong>${timeValue(time.perDaySeconds)}</strong></div><div><small>Length</small><strong>${length ? `${length.toLocaleString('en-GB')} pages` : 'Not recorded'}</strong></div><div><small>Est. word count</small><strong>${words == null ? 'Not recorded' : `≈${words.toLocaleString('en-GB')} words`}</strong></div>${estimates}</div></section>`;
 }
 
 export function bookDetailView(state, { partial = false } = {}) {
@@ -156,7 +168,7 @@ export function bookDetailView(state, { partial = false } = {}) {
   const findCopy = `<a class="btn" href="${esc(findBookUrl(book))}" target="_blank" rel="noopener noreferrer">Find a copy ↗</a>`;
   const acquisition = `<div class="detail-actions recommendation-actions"><button class="btn btn-primary" type="button" data-recommend-wishlist>Add to Wishlist</button>${findCopy}</div>`;
   const synopsisSection = `<section class="book-synopsis"><h2>Synopsis</h2><p><span class="synopsis-text">${esc(synopsis.short)}</span>${synopsis.truncated ? ` <button class="read-more" type="button" data-synopsis data-short="${esc(synopsis.short)}" data-full="${esc(synopsis.full)}">Read more</button>` : ''}</p></section>`;
-  const personal = external || partial ? '' : `${quotesSection(detail)}${progressSection(book, chapter)}${book.overall_status !== 'Currently Reading' ? actions(book) : ''}${review ? `<section class="review-panel"><p class="eyebrow">Your review</p><p>${esc(review)}</p><button class="text-action" type="button" data-review="${esc(book.id)}">Edit rating & review</button></section>` : ''}${readingStats(book, detail.readingTimeSessions)}`;
+  const personal = external || partial ? '' : `${quotesSection(detail)}${progressSection(book, chapter)}${book.overall_status !== 'Currently Reading' ? actions(book) : ''}${review ? `<section class="review-panel"><p class="eyebrow">Your review</p><p>${esc(review)}</p><button class="text-action" type="button" data-review="${esc(book.id)}">Edit rating & review</button></section>` : ''}${readingStats(book, detail.readingTimeSessions, state.readingActivity)}`;
   const content = `<button class="back-btn" data-back><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7M8 12h9"/></svg><span>${uiCopyHtml('book.back')}</span></button>
     <section class="detail-header" data-book-id="${esc(book.id)}" data-library-detail="${partial ? 'partial' : 'ready'}">${cover(book)}
     <div class="detail-copy detail-copy-v4"><p class="eyebrow">${esc(fictionNonfictionLabel)}</p><h1>${esc(book.title)}</h1><div class="hero-author">${esc(book.authors || 'Unknown author')}</div>
