@@ -1,4 +1,5 @@
 import { bookmarkMarkup } from '../ui/book-bookmark.js';
+import { wishlistBook } from '../utils/book-status.js';
 import { chrome } from '../ui/chrome.js';
 import { uiCopyHtml } from '../ui/copy.js';
 import { durationCompact, profileReadingTime } from '../utils/reading-time.js';
@@ -41,7 +42,7 @@ function statRows(state) {
     [`READ THIS YEAR`, read.filter(book => book.completed_at && new Date(book.completed_at).getFullYear() === year).length],
     ['CURRENTLY READING', state.books.filter(book => book.overall_status === 'Currently Reading').length],
     ['OWNED / UNREAD', state.books.filter(book => book.overall_status === 'Owned - Unread').length],
-    ['WISHLIST', state.books.filter(book => book.overall_status === 'Wishlist').length],
+    ['WISHLIST', state.books.filter(wishlistBook).length],
     ['AVERAGE RATING', ratings.length ? (ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length).toFixed(1) : '—']
   ];
   values.push(['PAGES FROM COMPLETED READS', completed?.toLocaleString('en-GB') ?? '—']);
@@ -131,6 +132,6 @@ export function profileView(state) {
     ? `<section class="profile-tab-content" id="profile-panel-${tab}" role="tabpanel" aria-labelledby="profile-tab-${tab}" tabindex="0"><p role="status">${status === 'unavailable' ? 'This information is temporarily unavailable.' : 'Loading…'}</p></section>`
     : tab === 'taste' ? tasteTab(state, identity) : tab === 'history' ? historyTab(state) : tab === 'stats' ? statsTab(state) : feedTab(state);
   const avatarLabel = state.profile?.avatar_path ? 'Change profile photo' : 'Upload profile photo';
-  const stats = [['Books Read', state.books.filter(b => b.overall_status === 'Read').length], ['Total Pages Read', state.readingRecords == null ? '—' : readingPageTotals(state.readingRecords, state.books).total.toLocaleString('en-GB')], ['Wishlist', state.books.filter(b => b.overall_status === 'Wishlist').length]];
+  const stats = [['Books Read', state.books.filter(b => b.overall_status === 'Read').length], ['Total Pages Read', state.readingRecords == null ? '—' : readingPageTotals(state.readingRecords, state.books).total.toLocaleString('en-GB')], ['Wishlist', state.books.filter(wishlistBook).length]];
   return chrome(`<div class="profile-page"><header class="profile-page-title"><p class="eyebrow">Private reader profile</p><h1>${uiCopyHtml('profile.title')}</h1></header><section class="profile-card"><span class="profile-display-id">#0001</span><button class="profile-avatar" type="button" data-avatar-menu aria-label="${avatarLabel}">${profileImage(state.profile, identity)}</button><div class="profile-identity"><span class="profile-private">PRIVATE</span><div class="profile-identity-main"><h2><button type="button" class="profile-inline-identity" data-identity-edit aria-label="Edit username and identity">${escapeHtml(identity.handle)}</button></h2><button type="button" class="profile-library-name" data-library-name-edit aria-label="Edit library name">${escapeHtml(state.profile?.library_name || 'Name your library')}</button></div><p class="profile-genres">${escapeHtml(taste.genres.join(' / '))}</p></div><div class="profile-card-summary"><p id="profile-summary" class="profile-bio is-collapsed">${escapeHtml(taste.summary)}</p><button class="inline-expand" type="button" data-expand="profile-summary" aria-controls="profile-summary" aria-expanded="false">See more</button></div><div class="profile-card-stats">${stats.map(([label,value]) => `<div><strong>${value}</strong><span>${label}</span></div>`).join('')}</div></section><label class="sr-only" for="profile-avatar-input">${avatarLabel}</label><input class="sr-only" id="profile-avatar-input" type="file" data-avatar-input accept="image/jpeg,image/png,image/webp"><div class="profile-tabs" role="tablist" aria-label="Profile sections">${tabs.map(([key, label]) => `<button id="profile-tab-${key}" type="button" role="tab" data-profile-tab="${key}" aria-controls="profile-panel-${key}" aria-selected="${String(tab === key)}" tabindex="${tab === key ? '0' : '-1'}" class="${tab === key ? 'active' : ''}">${label}</button>`).join('')}</div>${content}</div>`, 'profile');
 }

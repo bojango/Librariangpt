@@ -247,9 +247,11 @@ for(const theme of ['reading-room','terminal']) test(`library name edit persists
   await page.locator('.profile-inline-form button[type="submit"]').click();await expect(page.locator('.profile-inline-form')).toHaveCount(0);
   expect(mock.profile().library_name).toBe('Alder Creek Reading Library');expect(mock.profile().handle).toBe('@calum');expect(mock.profile().short_bio).toBe('An obsolete biography.');
   await page.locator('[data-route="home"]').last().click();await page.locator('[data-route="profile"]').last().click();await expect(page.locator('[data-library-name-edit]')).toHaveText('Alder Creek Reading Library');
-  // Finish the owner-scoped feed read before destroying its document. WebKit
-  // reports an interrupted mocked fetch as a page error during reload.
+  // Let the profile's owner-scoped reads finish before reloading the document.
+  // WebKit reports interrupted mocked reads as page errors.
   await expect(page.locator('.activity-card')).toHaveCount(20);
+  await expect(page.locator('.profile-card-stats strong')).toHaveText(['1','600','1']);
+  await expect(page.locator('.profile-genres')).toHaveText('Sci-Fi');
   await page.reload();await expect(page.locator('[data-library-name-edit]')).toHaveText('Alder Creek Reading Library');
   await expect(page.locator('.activity-card')).toHaveCount(20);
   // A new document also exercises the persisted profile retrieval, rather than in-memory paint.
