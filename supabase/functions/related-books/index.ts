@@ -46,6 +46,11 @@ function statusItem(row: any, fallback: any, authorName: string) {
     cover_url: row?.cover_url || fallback.cover_url_preferred || null,
     overall_status: row?.overall_status || null,
     ownership_status: row?.ownership_status || null,
+    edition_year: row?.edition_year,
+    edition_date: row?.edition_date,
+    edition_date_override: row?.edition_date_override,
+    edition_month: row?.edition_month,
+    publication_state: row?.publication_state,
     series_order: row?.series_order == null ? null : Number(row.series_order)
   };
 }
@@ -156,7 +161,7 @@ Deno.serve(async (req: Request) => {
     const allIds = [...new Set([...authorBookIds, ...seriesBookIds])];
     const baseBooks = allIds.length ? await admin.from('books').select('id,title,original_publication_year,synopsis,cover_url_preferred').in('id', allIds) : { data: [] } as any;
     const baseMap = new Map((baseBooks.data || []).map((row: any) => [row.id, row]));
-    const libraryRows = allIds.length ? await admin.from('v_library').select('id,title,authors,overall_status,ownership_status,cover_url,original_publication_year,synopsis,series,series_order').in('id', allIds) : { data: [] } as any;
+    const libraryRows = allIds.length ? await admin.from('v_library').select('id,title,authors,overall_status,ownership_status,cover_url,original_publication_year,synopsis,series,series_order,edition_year,edition_date,edition_date_override,edition_month,publication_state').in('id', allIds) : { data: [] } as any;
     const libraryMap = new Map((libraryRows.data || []).map((row: any) => [row.id, row]));
 
     const currentSeriesIds = new Set(seriesBookIds);

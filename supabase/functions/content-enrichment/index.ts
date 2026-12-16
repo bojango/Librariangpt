@@ -1,3 +1,4 @@
+import { editionPublication } from '../_shared/edition-publication.js';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.4';
 import {
   buildEditionEnrichmentPatch,
@@ -302,7 +303,11 @@ Deno.serve(async (request: Request) => {
       publisher: fallback.publisher || volume.publisher || (typeof openLibraryEdition?.publishers?.[0] === 'string'
         ? openLibraryEdition.publishers[0] : openLibraryEdition?.publishers?.[0]?.name) || null,
       publication_year: fallback.publication_year || publicationYear(volume.publishedDate || openLibraryEdition?.publish_date),
-      publication_date: fallback.publication_date || (/^\d{4}-\d{2}-\d{2}$/.test(String(volume.publishedDate || '')) ? volume.publishedDate : null),
+      ...(fallbackUsed ? {
+        ...(fallback.publication_date ? { publication_date: fallback.publication_date } : {}),
+        ...(fallback.publication_month ? { publication_month: fallback.publication_month } : {}),
+        ...(fallback.publication_date_source ? { publication_date_source: fallback.publication_date_source } : {})
+      } : editionPublication(volume.publishedDate, 'Google Books')),
       language: fallback.language || volume.language || null,
       format: fallback.format || volume.printType || openLibraryEdition?.physical_format || null,
       binding: fallback.binding || null,

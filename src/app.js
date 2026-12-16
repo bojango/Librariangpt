@@ -827,11 +827,17 @@ function tickActivityCalendar() {
   clearTimeout(activityMidnight);
   const now = new Date();
   const calendar = [+localDay(now), Intl.DateTimeFormat().resolvedOptions().timeZone].join(':');
+  const changed = activityCalendar && calendar !== activityCalendar;
   if (activitySource && calendar !== activityCalendar) {
     store.value.readingActivity = readingActivityData(activitySource, now);
     updateReadingActivity();
   }
   activityCalendar = calendar;
+  const { route, detail, session } = store.value;
+  if (changed && session && (route.name === 'wishlist' || route.name === 'library' ||
+    (route.name === 'book' && detail?.routeBookId === route.bookId && detail.book?.overall_status !== 'Currently Reading'))) {
+    void renderRoute(route, { mode: 'refresh', detail });
+  }
   activityMidnight = setTimeout(tickActivityCalendar, +offsetLocalDay(now, 1) - +now + 25);
 }
 

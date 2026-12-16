@@ -9,18 +9,12 @@ import {
   excludeSeriesFromAuthor,
   relatedDataFingerprint,
   relatedDiscoveryKey,
-  relatedStatus,
   mergeRelatedData,
   normaliseRelatedItem
 } from '../utils/related-books.js';
 
 let libraryModulePromise = null;
 const libraryModule = () => (libraryModulePromise ||= import('../data/library.js'));
-
-function statusBadge(item) {
-  const status = relatedStatus(item);
-  return `<span title="${esc(status.label)}" aria-label="${esc(status.label)}" style="position:absolute;right:7px;top:7px;z-index:4;display:grid;place-items:center;width:27px;height:27px;border:1px solid rgba(17,16,15,.28);background:rgba(241,238,229,.94);color:#171512;font:700 16px/1 system-ui;border-radius:999px;box-shadow:0 2px 8px rgba(0,0,0,.16)">${esc(status.icon)}</span>`;
-}
 
 export function bookShelfCard(item, href = null) {
   item = normaliseRelatedItem(item);
@@ -36,7 +30,7 @@ export function bookShelfCard(item, href = null) {
 }
 
 function cardContent(item) {
-  return `<div style="position:relative">${cover(item)}${statusBadge(item)}</div><div class="book-title">${esc(item.title)}</div><div class="book-author">${esc(item.authors || item.author || 'Unknown author')}</div>`;
+  return `${cover(item)}<div class="book-title">${esc(item.title)}</div><div class="book-author">${esc(item.authors || item.author || 'Unknown author')}</div>`;
 }
 
 function shelf(title, note, items,collectionHref=null) {

@@ -13,7 +13,10 @@ import { canQueueBook } from '../features/up-next.js';
 import { confirmedSectionLabel } from '../features/chapter-map.js';
 import { journeyProgress } from './thematic-paths.js';
 
-const cover = book => baseCover(book, '', { eager: true, high: true });
+import { bookActivity, hasReadingStats } from '../ui/book-activity.js';
+import { ORDERED_STATUSES, releaseInfo, wishlistBook } from '../utils/book-status.js';
+
+const cover = (book, now) => baseCover(book, '', { eager: true, high: true, context: 'detail', now });
 
 const fmtRating = value => value == null ? '—' : Number(value).toFixed(2);
 const fmtCount = value => value == null ? '' : new Intl.NumberFormat('en-GB', { notation: Number(value) >= 100000 ? 'compact' : 'standard', maximumFractionDigits: 1 }).format(Number(value));
@@ -66,9 +69,9 @@ function startReadingAction(book) {
 
 function actions(book) {
   const reading = book.overall_status === 'Currently Reading';
-  const wishlist = book.overall_status !== 'Wishlist' && book.ownership_status !== 'Owned';
+  const wishlist = !wishlistBook(book) && book.ownership_status !== 'Owned';
   if (!reading && !wishlist) return '';
-  return `<div class="detail-actions ${reading ? 'progress-actions' : ''}">${reading ? `<button class="btn btn-primary" data-progress="${book.id}">Update progress</button>` : ''}${reading ? `<button class="btn" data-finish="${book.id}">Finish</button><button class="btn" data-pause="${book.id}">Pause</button><button class="btn btn-danger" data-dnf="${book.id}">DNF</button>` : ''}${book.overall_status !== 'Wishlist' && book.ownership_status !== 'Owned' ? `<button class="btn wishlist-action" data-wishlist="${book.id}"><span class="wishlist-heart" aria-hidden="true">♡</span>Add to wishlist</button>` : ''}${reading ? `<button class="btn" data-cover-picker="${book.id}">Edit cover</button>` : ''}</div>`;
+  return `<div class="detail-actions ${reading ? 'progress-actions' : ''}">${reading ? `<button class="btn btn-primary" data-progress="${book.id}">Update progress</button>` : ''}${reading ? `<button class="btn" data-finish="${book.id}">Finish</button><button class="btn" data-pause="${book.id}">Pause</button><button class="btn btn-danger" data-dnf="${book.id}">DNF</button>` : ''}${!wishlistBook(book) && book.ownership_status !== 'Owned' ? `<button class="btn wishlist-action" data-wishlist="${book.id}"><span class="wishlist-heart" aria-hidden="true">♡</span>Add to wishlist</button>` : ''}${reading ? `<button class="btn" data-cover-picker="${book.id}">Edit cover</button>` : ''}</div>`;
 }
 
 function progress(book, chapter) {
@@ -149,7 +152,7 @@ function readingStats(book, sessions, activity) {
   return `<section class="reading-stats"><h2>Reading stats</h2><div class="reading-stats-grid"><div><small>Started</small><strong>${fmtDate(book.started_at)}</strong></div><div><small>Finished</small><strong>${dateFinished}</strong></div><div><small>Days reading</small><strong>${days == null ? 'Not recorded' : days}</strong></div><div><small>Pages / day</small><strong>${value(perDay)}</strong></div><div><small>Time reading</small><strong>${timeValue(time.totalSeconds)}</strong></div><div><small>Time / day</small><strong>${timeValue(time.perDaySeconds)}</strong></div><div><small>Length</small><strong>${length ? `${length.toLocaleString('en-GB')} pages` : 'Not recorded'}</strong></div><div><small>Est. word count</small><strong>${words == null ? 'Not recorded' : `≈${words.toLocaleString('en-GB')} words`}</strong></div>${estimates}</div></section>`;
 }
 
-export function bookDetailView(state, { partial = false } = {}) {
+export function bookDetailView(state, { partial = false, now = new Date() } = {}) {
   const detail = state.detail;
   const book = detail.book;
   const goodreads = selectGoodreadsRating(detail.ratings);
@@ -162,20 +165,21 @@ export function bookDetailView(state, { partial = false } = {}) {
   const classification = String(book.fiction_nonfiction || '').trim() || 'Book';
   const originalYear = Number(book.original_publication_year);
   const fictionNonfictionLabel = Number.isInteger(originalYear) && originalYear > 0 ? `${classification} • ${originalYear}` : classification;
-  const availability = book.publication_state === 'forthcoming' ? 'Forthcoming'
-    : book.ownership_status === 'On Order' ? book.available_on ? `Expected ${fmtDate(book.available_on)}` : 'Arrival date unknown'
+  const availability = releaseInfo(book, now).upcoming ? ''
+    : ORDERED_STATUSES.includes(book.ownership_status) ? book.available_on ? `Expected ${fmtDate(book.available_on)}` : 'Arrival date unknown'
     : ['Owned', 'Borrowed'].includes(book.ownership_status) ? 'Available to read' : external ? 'No copy recorded' : '';
   const findCopy = `<a class="btn" href="${esc(findBookUrl(book))}" target="_blank" rel="noopener noreferrer">Find a copy ↗</a>`;
   const acquisition = `<div class="detail-actions recommendation-actions"><button class="btn btn-primary" type="button" data-recommend-wishlist>Add to Wishlist</button>${findCopy}</div>`;
   const synopsisSection = `<section class="book-synopsis"><h2>Synopsis</h2><p><span class="synopsis-text">${esc(synopsis.short)}</span>${synopsis.truncated ? ` <button class="read-more" type="button" data-synopsis data-short="${esc(synopsis.short)}" data-full="${esc(synopsis.full)}">Read more</button>` : ''}</p></section>`;
-  const personal = external || partial ? '' : `${quotesSection(detail)}${progressSection(book, chapter)}${book.overall_status !== 'Currently Reading' ? actions(book) : ''}${review ? `<section class="review-panel"><p class="eyebrow">Your review</p><p>${esc(review)}</p><button class="text-action" type="button" data-review="${esc(book.id)}">Edit rating & review</button></section>` : ''}${readingStats(book, detail.readingTimeSessions, state.readingActivity)}`;
+  const activity = !external && book.overall_status === 'Currently Reading' ? progressSection(book, chapter) : bookActivity(book, now);
+  const personal = external || partial ? '' : `${quotesSection(detail)}${book.overall_status !== 'Currently Reading' ? actions(book) : ''}${review ? `<section class="review-panel"><p class="eyebrow">Your review</p><p>${esc(review)}</p><button class="text-action" type="button" data-review="${esc(book.id)}">Edit rating & review</button></section>` : ''}${hasReadingStats(book, detail.readingTimeSessions, state.readingActivity) ? readingStats(book, detail.readingTimeSessions, state.readingActivity) : ''}`;
   const content = `<button class="back-btn" data-back><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7M8 12h9"/></svg><span>${uiCopyHtml('book.back')}</span></button>
-    <section class="detail-header" data-book-id="${esc(book.id)}" data-library-detail="${partial ? 'partial' : 'ready'}">${cover(book)}
+    <section class="detail-header" data-book-id="${esc(book.id)}" data-library-detail="${partial ? 'partial' : 'ready'}">${cover(book, now)}
     <div class="detail-copy detail-copy-v4"><p class="eyebrow">${esc(fictionNonfictionLabel)}</p><h1>${esc(book.title)}</h1><div class="hero-author">${esc(book.authors || 'Unknown author')}</div>
     <div class="meta"><span class="status-group">${external ? statusPill('Not in Library') : bookStatusPills(book)}</span>${tags.map(tag => `<span class="badge">${esc(tag)}</span>`).join('')}${availability && (external || recommendation) ? `<span class="badge">${esc(availability)}</span>` : ''}</div>
-    <div class="rating-strip rating-primary-row">${goodreads ? ratingCard(goodreads) : partial ? '<div class="rating-card" role="status">Loading ratings…</div>' : goodreadsUnavailableCard()}${recommendation || external ? compatibilityCard(recommendation) : ''}${external ? '' : userRatingCard(book)}</div>
+    ${activity}<div class="rating-strip rating-primary-row">${goodreads ? ratingCard(goodreads) : partial ? '<div class="rating-card" role="status">Loading ratings…</div>' : goodreadsUnavailableCard()}${recommendation || external ? compatibilityCard(recommendation) : ''}${external ? '' : userRatingCard(book)}</div>
     ${external ? acquisition : `${startReadingAction(book)}${recommendation && book.ownership_status === 'Not Owned' ? `<div class="detail-actions recommendation-actions">${findCopy}</div>` : ''}${librarianNoteMarkup(book, detail.latestReadingNote)}`}
-    ${!partial || book.synopsis ? synopsisSection : ''}${partial ? '<p role="status" class="collection-state" data-book-supplement-status>Loading more book information…</p>' : ''}${recommendationPanel(recommendation)}${readingOrder(detail)}${awardsSection(detail.accolades)}${personal}${journeysSection(detail.journeys)}${partial ? '' : visibleMetadata(book, external)}${external || partial ? '' : `${metadata(detail)}${relatedBooksMarkup(book,state)}`}</div></section>`;
+    ${!partial || book.synopsis ? synopsisSection : ''}${partial ? '<p role="status" class="collection-state" data-book-supplement-status>Loading more book information…</p>' : ''}${recommendationPanel(recommendation)}${readingOrder(detail)}${awardsSection(detail.accolades)}${personal}${journeysSection(detail.journeys, state.books)}${partial ? '' : visibleMetadata(book, external)}${external || partial ? '' : `${metadata(detail)}${relatedBooksMarkup(book,state)}`}</div></section>`;
   const labelled = content
     .replace('>Synopsis<', `>${uiCopyHtml('book.synopsis')}<`)
     .replace('>Your review<', `>${uiCopyHtml('book.yourReview')}<`);
@@ -198,13 +202,14 @@ function readingOrder(detail) {
   return warnings.length ? `<section class="book-journey-context"><h2>Reading order</h2>${warnings.map(item => `<aside class="journey-order-warning"><strong>${esc(item.prerequisite_title)} first · ${esc(item.level.replaceAll('_', ' '))}</strong><p>${esc(item.reason)}</p></aside>`).join('')}</section>` : '';
 }
 
-function journeysSection(journeys = []) {
+function journeysSection(journeys = [], books = []) {
   if (!journeys.length) return '';
+  const library = new Map(books.map(book => [book.id, book]));
   const memberships = journeys.map(journey => {
     const label = journey.association === 'awaiting_approval' ? 'Awaiting approval' : journey.state === 'paused' ? 'Paused journey' : '';
     const cards = (journey.upcoming || []).filter(book => book.book_id || book.work_key).map(book => {
       const id = workRouteId({ book_id: book.book_id, key: book.work_key });
-      return bookShelfCard({ ...book, id }, `#/book/${encodeURIComponent(id)}`);
+      return bookShelfCard({ ...book, ...library.get(id), id }, `#/book/${encodeURIComponent(id)}`);
     }).join('');
     return `<article class="book-journey">
       <h3><a href="#/journey/${encodeURIComponent(journey.id)}">${esc(journey.title)}</a></h3>

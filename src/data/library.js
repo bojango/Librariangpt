@@ -4,7 +4,7 @@ import { dedupeResults, exactIsbnMatch, isValidIsbn } from '../utils/text.js';
 
 const requests = new Map();
 let diagnosticHook = null;
-const LIBRARY_CARDS = 'id,title,subtitle,authors,series,series_order,original_publication_year,fiction_nonfiction,primary_genre,themes_tags,overall_status,ownership_status,reading_priority,current_edition_id,reference_edition_id,display_edition_id,current_page,total_pages,progress_percent,started_at,completed_at,user_rating_5,cover_url,edition_format,edition_page_count,reading_total_pages,printed_position_needs_confirmation,page_count_verified,public_rating_provider,public_rating_5';
+const LIBRARY_CARDS = 'id,title,subtitle,authors,series,series_order,original_publication_year,fiction_nonfiction,primary_genre,themes_tags,overall_status,ownership_status,reading_priority,current_edition_id,reference_edition_id,display_edition_id,current_page,total_pages,progress_percent,started_at,completed_at,user_rating_5,cover_url,edition_format,edition_year,edition_date,edition_date_override,edition_month,publication_state,edition_page_count,reading_total_pages,printed_position_needs_confirmation,page_count_verified,public_rating_provider,public_rating_5';
 
 export function setDataDiagnosticHook(hook) {
   diagnosticHook = hook;

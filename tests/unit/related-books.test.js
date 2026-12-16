@@ -6,7 +6,6 @@ import {
   readRelatedCache,
   RELATED_BOOKS_CACHE_MAX_AGE_MS,
   relatedDataFingerprint,
-  relatedStatus,
   mergeRelatedData,
   mergeRelatedItems,
   normaliseRelatedItem,
@@ -21,13 +20,6 @@ function memoryStorage() {
     removeItem: key => values.delete(key)
   };
 }
-
-test('related status distinguishes read, wishlist, owned and external items', () => {
-  assert.equal(relatedStatus({ overall_status: 'Read' }).label, 'Read');
-  assert.equal(relatedStatus({ overall_status: 'Wishlist' }).label, 'Wishlist');
-  assert.equal(relatedStatus({ ownership_status: 'Owned' }).label, 'Owned');
-  assert.equal(relatedStatus({ kind: 'external' }).label, 'Not in your library');
-});
 
 test('series editions deduplicate by canonical/work IDs, retaining the library cover and original order',()=>{
  const external={kind:'external',title:'Second work',authors:'Test Author',provider_id:'/books/OL2M',add_payload:{open_library_work_id:'OL2W'},cover_url:'discovery.jpg'};

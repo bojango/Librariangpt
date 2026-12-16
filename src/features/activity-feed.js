@@ -22,7 +22,7 @@ export function activityText(event, name, title) {
   const rating = meta.rating != null ? ` and rated it ${Number(meta.rating)}/5` : '';
   return {
     wishlist: `${name} added ${title} to their wishlist.`,
-    bought: `${name} ${meta.ownership_status === 'On Order' ? 'ordered' : 'marked as owned'} ${title}.`,
+    bought: `${name} ${meta.ownership_status === 'Pre-ordered' ? 'pre-ordered' : meta.ownership_status === 'On Order' ? 'ordered' : 'marked as owned'} ${title}.`,
     started: `${name} started reading ${title}.`,
     finished: `${name} finished ${title}${rating}.`,
     rating: meta.rating == null ? `${name} removed the rating for ${title}.` : `${name} rated ${title} ${Number(meta.rating)}/5.`,

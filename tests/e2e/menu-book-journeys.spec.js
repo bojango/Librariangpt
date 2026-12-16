@@ -148,7 +148,7 @@ test('featured journey reuses the complete Home timeline and preserves stored po
   await expect(section.getByRole('progressbar')).toHaveAttribute('max', '6');
   await expect(row.locator('.book-title')).toHaveText(['Riptide', 'The Lost City of Z', 'Tyrannosaur Canyon']);
   await expect(row.getByRole('link', { name: 'Open The Lost City of Z' })).toContainText('David Grann');
-  await expect(row.getByLabel('Not in your library')).toHaveCount(1);
+  await expect(row.getByRole('link', { name: 'Open The Lost City of Z' }).locator('.book-bookmark')).toHaveCount(0);
   await row.scrollIntoViewIfNeeded();
   await expect(row.getByRole('link', { name: 'Open Riptide' }).locator('img')).toHaveJSProperty('complete', true);
   await expect(row.getByRole('link', { name: 'Open Riptide' }).locator('img')).toHaveJSProperty('naturalWidth', 192);

@@ -1,3 +1,5 @@
+import { ORDERED_STATUSES } from '../utils/book-status.js';
+import { collectionStatusLabel } from '../ui/format.js';
 import { supabase } from '../data/supabase.js';
 import { addManualCover, invoke, rpc } from '../data/library.js';
 import { esc, progressText } from '../ui/format.js';
@@ -70,7 +72,7 @@ const READING_LIFECYCLE_STATUSES = new Set(['Currently Reading', 'Read', 'Paused
 function collectionStatusTarget(book, choice) {
   const lifecycle = READING_LIFECYCLE_STATUSES.has(book.overall_status);
   if (choice === 'Owned') return { status: lifecycle ? book.overall_status : 'Owned - Unread', ownership: 'Owned' };
-  if (choice === 'On Order') return { status: lifecycle ? book.overall_status : 'Wishlist', ownership: 'On Order' };
+  if (ORDERED_STATUSES.includes(choice)) return { status: lifecycle ? book.overall_status : 'Wishlist', ownership: choice };
   if (choice === 'Wishlist') return { status: 'Wishlist', ownership: 'Not Owned' };
   if (choice === 'Borrowed') return { status: lifecycle ? book.overall_status : 'Owned - Unread', ownership: 'Borrowed' };
   const retained = ['Wishlist', 'Recommended', 'Not Interested'].includes(book.overall_status) ? book.overall_status : 'Recommended';
@@ -79,16 +81,8 @@ function collectionStatusTarget(book, choice) {
 
 export function openCollectionStatus(book) {
   const lifecycle = READING_LIFECYCLE_STATUSES.has(book.overall_status);
-  const options = ['Owned', 'On Order', ...(lifecycle ? [] : ['Wishlist']), 'Borrowed', 'Not Owned'];
-  const current = book.ownership_status === 'On Order'
-    ? 'On Order'
-    : book.ownership_status === 'Owned'
-      ? 'Owned'
-      : book.ownership_status === 'Borrowed'
-        ? 'Borrowed'
-        : book.overall_status === 'Wishlist'
-          ? 'Wishlist'
-          : 'Not Owned';
+  const options = ['Owned', ...ORDERED_STATUSES, ...(lifecycle ? [] : ['Wishlist']), 'Borrowed', 'Not Owned'];
+  const current = collectionStatusLabel(book);
   const root = showModal(`<h2>Library status</h2><p>Update how this book sits in your library. Reading progress and completed history are kept separate.</p><div class="collection-status-options">${options.map(option => `<button class="btn collection-status-option ${option === current ? 'is-current' : ''}" type="button" data-collection-choice="${esc(option)}" ${option === current ? 'aria-current="true"' : ''}>${esc(option)}</button>`).join('')}</div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button></div>`);
   root.querySelectorAll('[data-collection-choice]').forEach(button => button.addEventListener('click', async () => {
     const choice = button.dataset.collectionChoice;
