@@ -8,13 +8,6 @@ function relatedCacheKey(bookId) {
   return `${RELATED_CACHE_PREFIX}${String(bookId || '')}`;
 }
 
-export function relatedStatus(item) {
-  if (item?.overall_status === 'Read') return { icon: '✓', label: 'Read' };
-  if (item?.overall_status === 'Wishlist') return { icon: '♡', label: 'Wishlist' };
-  if (item?.ownership_status === 'Owned' || ['Currently Reading', 'Owned - Unread', 'Paused'].includes(item?.overall_status)) return { icon: '▣', label: 'Owned' };
-  return { icon: '+', label: 'Not in your library' };
-}
-
 export function excludeSeriesFromAuthor(seriesBooks = [], authorBooks = []) {
   const ids = new Set(seriesBooks.map(item => item.book_id || item.id).filter(Boolean));
   const titles = new Set(seriesBooks.map(item => normaliseTitle(item.title)).filter(Boolean));

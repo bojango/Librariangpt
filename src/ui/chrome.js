@@ -1,5 +1,6 @@
 import { uiCopyHtml } from './copy.js';
 import { escapeHtml } from '../utils/text.js';
+import { PRE_ORDERED } from '../utils/book-status.js';
 
 const PAGE_TITLES = Object.freeze({
   home: 'Home', library: 'Library', wishlist: 'Wishlist', profile: 'Profile',
@@ -35,6 +36,7 @@ export function bookHeaderSubtitle(book) {
   const status = String(book.overall_status || '').trim();
   const progress = bookProgressPercent(book);
   if (status === 'Currently Reading') return `Currently Reading${progress ? ` · ${progress}` : ''}`;
+  if (book.ownership_status === PRE_ORDERED) return PRE_ORDERED;
   if (status === 'Owned - Unread') return 'Owned · Unread';
   if (status === 'Wishlist') return 'Wishlist';
   if (status === 'Paused' || status === 'DNF') return `${status}${progress ? ` · ${progress}` : ''}`;

@@ -96,7 +96,7 @@ function journeyBook(entry, state, {editable = false, first = false, last = fals
   const skipped = entry.selection === 'skipped' && !book.completed;
   const ownership = journeyOwnership(book);
   const availability = book.publication_state === 'forthcoming' ? 'Forthcoming'
-    : ownership === 'On Order' ? book.available_on ? `Expected ${fmtDate(book.available_on)}` : 'Arrival date unknown'
+    : ['On Order', 'Pre-ordered'].includes(ownership) ? book.available_on ? `Expected ${fmtDate(book.available_on)}` : 'Arrival date unknown'
     : ['Owned','Borrowed'].includes(ownership) ? 'Available to read' : '';
   const link = bookLink(book);
   const title = link ? `<a ${link}>${esc(book.title)}</a>` : esc(book.title);

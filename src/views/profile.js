@@ -1,3 +1,4 @@
+import { bookmarkMarkup } from '../ui/book-bookmark.js';
 import { chrome } from '../ui/chrome.js';
 import { uiCopyHtml } from '../ui/copy.js';
 import { durationCompact, profileReadingTime } from '../utils/reading-time.js';
@@ -89,7 +90,7 @@ function historyItem(event) {
   const pages = historyPageCount(event);
   const details = [validDates ? readingDurationText(event.started_at, event.completion).replace(/^Read in /, '') : 'Duration not recorded', Number.isFinite(rating) ? `${rating.toFixed(1)}/5` : 'Unrated'];
   if (pages) details.push(`${pages.toLocaleString('en-GB')} pages`);
-  return `<button class="profile-history-item" data-open-book="${escapeHtml(book.id)}" aria-label="Open ${escapeHtml(book.title)}"><span class="profile-history-cover">${cover}</span><span class="profile-history-copy"><strong>${escapeHtml(book.title)}</strong><span>${escapeHtml(book.authors || 'Author not recorded')}</span><small class="profile-history-dates">${escapeHtml(dates.join(' · '))}</small><small class="profile-history-details">${escapeHtml(details.join(' · '))}</small></span></button>`;
+  return `<button class="profile-history-item" data-open-book="${escapeHtml(book.id)}" aria-label="Open ${escapeHtml(book.title)}"><span class="profile-history-cover">${cover}${bookmarkMarkup(book, 'history')}</span><span class="profile-history-copy"><strong>${escapeHtml(book.title)}</strong><span>${escapeHtml(book.authors || 'Author not recorded')}</span><small class="profile-history-dates">${escapeHtml(dates.join(' · '))}</small><small class="profile-history-details">${escapeHtml(details.join(' · '))}</small></span></button>`;
 }
 
 function historyPageCount(event) {

@@ -1,5 +1,8 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.4';
 
+import { editionPublication, preferEditionPublication } from '../_shared/edition-publication.js';
+import { sameEdition } from '../_shared/edition-ranking.js';
+
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -20,12 +23,6 @@ function validIsbn(isbn: string) {
     return sum % 11 === 0;
   }
   return false;
-}
-function isoDate(value?: string | null) {
-  if (!value) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-  if (/^\d{4}-\d{2}$/.test(value)) return `${value}-01`;
-  return null;
 }
 function yearFrom(value?: string | null) {
   const match = String(value ?? '').match(/(?:^|\D)(1[0-9]{3}|20[0-9]{2}|2100)(?:\D|$)/);
@@ -90,8 +87,8 @@ async function lookupMetadata(isbn: string) {
   const items = Array.isArray(googleResult?.items) ? googleResult.items : [];
   const googleItem = items.find((item: any) => {
     const v = item?.volumeInfo;
-    return [googleId(v, 'ISBN_10'), googleId(v, 'ISBN_13')].map(cleanIsbn).includes(isbn);
-  }) ?? items[0] ?? null;
+    return sameEdition(isbn.length === 13 ? { isbn13: isbn } : { isbn10: isbn }, { isbn13: googleId(v, 'ISBN_13'), isbn10: googleId(v, 'ISBN_10') });
+  }) ?? null;
   const gv = googleItem?.volumeInfo ?? null;
   if (!ol && !gv) throw new Error('No edition metadata found for that ISBN.');
 
@@ -118,7 +115,9 @@ async function lookupMetadata(isbn: string) {
   const g13 = cleanIsbn(googleId(gv, 'ISBN_13')) || null;
   const isbn10 = olIsbn10 || g10 || (isbn.length === 10 ? isbn : null);
   const isbn13 = olIsbn13 || g13 || (isbn.length === 13 ? isbn : null);
-  const publishDateRaw = ol?.publish_date || gv?.publishedDate || null;
+  const openDate = editionPublication(ol?.publish_date, 'Open Library');
+  const googleDate = editionPublication(gv?.publishedDate, 'Google Books');
+  const publication = { ...openDate, ...preferEditionPublication(openDate, googleDate) };
   const olEditionId = String(ol?.key || '').match(/\/books\/(OL\d+M)/)?.[1] || null;
   const olWorkId = String(workKey || '').match(/\/works\/(OL\d+W)/)?.[1] || null;
   const sources = [ol ? 'open_library' : null, gv ? 'google_books' : null].filter(Boolean);
@@ -127,8 +126,7 @@ async function lookupMetadata(isbn: string) {
     subtitle: ol?.subtitle || gv?.subtitle || null,
     authors: authorNames,
     publisher: Array.isArray(ol?.publishers) ? ol.publishers[0] : (gv?.publisher || null),
-    publication_date: isoDate(gv?.publishedDate) || isoDate(ol?.publish_date) || null,
-    publication_year: yearFrom(publishDateRaw),
+    publication,
     original_publication_year: yearFrom(work?.first_publish_date || null),
     page_count: Number(ol?.number_of_pages || gv?.pageCount || 0) || null,
     language: gv?.language || null,
@@ -230,7 +228,7 @@ Deno.serve(async (req: Request) => {
 
     const filters = [metadata.isbn13 ? `isbn13.eq.${metadata.isbn13}` : null, metadata.isbn10 ? `isbn10.eq.${metadata.isbn10}` : null].filter(Boolean).join(',');
     const existingEditionQuery = filters
-      ? await admin.from('editions').select('id,book_id,owned,preferred_copy').or(filters).maybeSingle()
+      ? await admin.from('editions').select('id,book_id,owned,preferred_copy,publication_year,publication_month,publication_date,publication_date_source,metadata_source').or(filters).maybeSingle()
       : { data: null, error: null };
     if (existingEditionQuery.error) throw existingEditionQuery.error;
     if (existingEditionQuery.data && existingEditionQuery.data.book_id !== bookId) return json({ error: 'This ISBN is already attached to a different book in the library.' }, 409);
@@ -239,8 +237,8 @@ Deno.serve(async (req: Request) => {
     const editionValues: any = {
       book_id: bookId, owned, preferred_copy: owned && setPreferred,
       isbn10: metadata.isbn10, isbn13: metadata.isbn13,
-      publisher: metadata.publisher, publication_year: metadata.publication_year,
-      publication_date: metadata.publication_date, language: metadata.language,
+      publisher: metadata.publisher, language: metadata.language,
+      ...(existingEditionQuery.data ? preferEditionPublication(existingEditionQuery.data, metadata.publication) : metadata.publication),
       format: metadata.format, binding: metadata.binding,
       edition_statement: metadata.edition_statement, page_count: metadata.page_count,
       cover_url: metadata.cover_url, cover_source: metadata.cover_source,
@@ -248,7 +246,7 @@ Deno.serve(async (req: Request) => {
       open_library_edition_id: metadata.open_library_edition_id,
       open_library_work_id: metadata.open_library_work_id,
       google_books_volume_id: metadata.google_books_volume_id,
-      metadata_source: metadata.metadata_source, metadata_last_fetched_at: new Date().toISOString(),
+      metadata_source: existingEditionQuery.data?.metadata_source || metadata.metadata_source, metadata_last_fetched_at: new Date().toISOString(),
       metadata_match_confidence: metadata.metadata_match_confidence,
       metadata_payload: metadata.raw, is_reference: !owned,
       physical_dimensions: metadata.physical_dimensions,
@@ -291,7 +289,7 @@ Deno.serve(async (req: Request) => {
     });
     return json({ ok: true, book_id: bookId, edition_id: edition.id, owned, isbn_used: isbn, metadata: {
       title: metadata.title, authors: metadata.authors, isbn10: metadata.isbn10, isbn13: metadata.isbn13,
-      publisher: metadata.publisher, publication_year: metadata.publication_year, page_count: metadata.page_count,
+      publisher: metadata.publisher, publication_year: metadata.publication.publication_year, page_count: metadata.page_count,
       format: metadata.format, cover_url: metadata.cover_url, cover_source: metadata.cover_source,
       sources: metadata.metadata_source, confidence: metadata.metadata_match_confidence,
     }});

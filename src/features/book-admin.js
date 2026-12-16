@@ -1,6 +1,7 @@
 import { supabase } from '../data/supabase.js';
 import { toast } from '../ui/feedback.js';
 import { buildLibraryPayload } from './book-admin-payload.js';
+import { editorialDate, OWNERSHIP_STATUSES } from '../utils/book-status.js';
 import { diagnostics } from '../diagnostics/diagnostics.js';
 const modalRoot=document.querySelector('#modal-root');
 
@@ -38,7 +39,7 @@ function editionFields(e){
   <label>Publisher<input name="edition_publisher" value="${esc(e.publisher||'')}"></label>
   <label>Imprint<input name="edition_imprint" value="${esc(e.imprint||'')}"></label>
   <label>Publication year<input name="edition_publication_year" type="number" min="0" max="3000" value="${esc(e.publication_year||'')}"></label>
-  <label>Publication date<input name="edition_publication_date" type="date" value="${esc(dateValue(e.publication_date))}"></label>
+  <label>Publication / release date<input name="edition_publication_date" type="date" value="${esc(dateValue(e.publication_date_override))}"><small>${e.publication_date ? `Automatic date: ${esc(editorialDate(e.publication_date))}. ` : ''}Clear to use automatic edition metadata.</small></label>
   <label>Format<input name="edition_format" value="${esc(e.format||'')}"></label>
   <label>Binding<input name="edition_binding" value="${esc(e.binding||'')}"></label>
   <label>Edition pages<input name="edition_page_count" type="number" min="1" inputmode="numeric" value="${esc(e.page_count||'')}"></label>
@@ -67,7 +68,7 @@ function renderModal(bundle){
  const selectedId=book.display_edition_id||editions[0]?.id||'';
  const selected=editions.find(e=>e.id===selectedId)||editions[0]||null;
  const statuses=['Recommended','Wishlist','Owned - Unread','Currently Reading','Read','Paused','DNF','Not Interested'];
- const ownership=['Not Owned','Owned','On Order','Borrowed','Unknown'];
+ const ownership=OWNERSHIP_STATUSES;
  const priorities=['','High','Medium','Low','Someday'];
  modalRoot.innerHTML=`<div class="modal-backdrop book-admin-backdrop"><div class="modal book-admin-modal">
   <div class="book-admin-head"><div><p class="admin-kicker">Library administration</p><h2>Edit ${esc(book.title)}</h2><p>Changes here update the canonical Supabase record, reading history and recommendation status together.</p></div><button type="button" class="admin-close" data-admin-close aria-label="Close">×</button></div>
@@ -102,7 +103,7 @@ function renderModal(bundle){
     <label>Book notes<textarea name="book_notes" rows="4">${esc(book.notes||'')}</textarea></label>
    </div></details>
 
-   <details class="admin-section"><summary>Edition details</summary><div class="admin-section-body">
+   <details class="admin-section"><summary>Book &amp; edition details</summary><div class="admin-section-body">
     ${editions.length>1?`<label>Edition to edit<select id="admin-edition-select">${editions.map(e=>option(e.id,editionLabel(e),selected?.id)).join('')}</select></label>`:''}
     <div id="admin-edition-fields">${editionFields(selected)}</div>
    </div></details>
@@ -186,7 +187,11 @@ async function saveForm(form,bundle,button,context){
   const signedRaw=fd.get('edition_signed');
   const library=buildLibraryPayload(fd,bundle.book);
   const book={title:fd.get('book_title'),subtitle:fd.get('book_subtitle'),authors:splitList(fd.get('book_authors')),fiction_nonfiction:fd.get('book_fiction_nonfiction'),primary_genre:fd.get('book_primary_genre'),original_publication_year:fd.get('book_original_publication_year'),language:fd.get('book_language'),series_name:fd.get('book_series_name'),series_order:fd.get('book_series_order'),themes_tags:splitList(fd.get('book_themes_tags')),synopsis:fd.get('book_synopsis'),notes:fd.get('book_notes')};
-  const edition=selectedEditionId?{isbn13:fd.get('edition_isbn13'),isbn10:fd.get('edition_isbn10'),publisher:fd.get('edition_publisher'),imprint:fd.get('edition_imprint'),publication_year:fd.get('edition_publication_year'),publication_date:fd.get('edition_publication_date'),format:fd.get('edition_format'),binding:fd.get('edition_binding'),page_count:fd.get('edition_page_count'),country:fd.get('edition_country'),language:fd.get('edition_language'),condition:fd.get('edition_condition'),edition_statement:fd.get('edition_statement'),printing_impression:fd.get('edition_printing_impression'),number_line:fd.get('edition_number_line'),signed:signedRaw===''?null:signedRaw==='true',acquisition_date:fd.get('edition_acquisition_date'),acquisition_source:fd.get('edition_acquisition_source'),acquisition_price:fd.get('edition_acquisition_price'),currency:fd.get('edition_currency'),inscription:fd.get('edition_inscription'),notes:fd.get('edition_notes')} : {};
+  const edition=selectedEditionId?{isbn13:fd.get('edition_isbn13'),isbn10:fd.get('edition_isbn10'),publisher:fd.get('edition_publisher'),imprint:fd.get('edition_imprint'),publication_year:fd.get('edition_publication_year'),publication_date_override:fd.get('edition_publication_date'),format:fd.get('edition_format'),binding:fd.get('edition_binding'),page_count:fd.get('edition_page_count'),country:fd.get('edition_country'),language:fd.get('edition_language'),condition:fd.get('edition_condition'),edition_statement:fd.get('edition_statement'),printing_impression:fd.get('edition_printing_impression'),number_line:fd.get('edition_number_line'),signed:signedRaw===''?null:signedRaw==='true',acquisition_date:fd.get('edition_acquisition_date'),acquisition_source:fd.get('edition_acquisition_source'),acquisition_price:fd.get('edition_acquisition_price'),currency:fd.get('edition_currency'),inscription:fd.get('edition_inscription'),notes:fd.get('edition_notes')} : {};
+  const originalEdition = bundle.editions.find(item => item.id === selectedEditionId);
+  for (const key of Object.keys(edition)) {
+   if (String(edition[key] ?? '') === String(originalEdition?.[key] ?? '')) delete edition[key];
+  }
   diagnostics.event('book_admin_rpc_started',{...context});
   const {data,error}=await supabase.rpc('admin_edit_book',{p_book_id:bundle.book.id,p_library:library,p_book:book,p_edition_id:selectedEditionId||null,p_edition:edition});
   if(error)throw error;

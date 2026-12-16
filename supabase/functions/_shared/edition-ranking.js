@@ -1,3 +1,5 @@
+import { preferEditionPublication } from './edition-publication.js';
+
 const text = value => String(value ?? '').trim();
 
 export function cleanIsbn(value) {
@@ -60,7 +62,9 @@ export function mergeEditionCandidates(candidates) {
       merged.push({ ...candidate });
       continue;
     }
+    Object.assign(match, preferEditionPublication(match, candidate));
     for (const [key, value] of Object.entries(candidate)) {
+      if (candidate.publication_date_source && ['publication_year', 'publication_date', 'publication_month', 'publication_date_source'].includes(key)) continue;
       if ((match[key] == null || match[key] === '') && value != null && value !== '') match[key] = value;
     }
     match.metadata_payload = { ...(match.metadata_payload || {}), ...(candidate.metadata_payload || {}) };
@@ -143,7 +147,8 @@ export function shouldAutoSelectReference(book, editions) {
 }
 
 export function buildEditionEnrichmentPatch(existing, candidate, fetchedAt) {
-  const patch = { metadata_last_fetched_at: fetchedAt };
+  const locked = existing?.identity_locked || existing?.exact_copy_verified;
+  const patch = { metadata_last_fetched_at: fetchedAt, ...(!locked && candidate?.publication_date_source ? preferEditionPublication(existing, candidate) : {}) };
   const providerFields = ['open_library_edition_id', 'open_library_work_id', 'google_books_volume_id'];
   for (const field of providerFields) {
     if (!existing?.[field] && candidate?.[field] != null) patch[field] = candidate[field];
@@ -153,6 +158,7 @@ export function buildEditionEnrichmentPatch(existing, candidate, fetchedAt) {
     'edition_statement', 'page_count'
   ];
   for (const field of identityFields) {
+    if (candidate?.publication_date_source && ['publication_year', 'publication_date'].includes(field)) continue;
     if (field === 'page_count' && (!Number.isInteger(candidate?.page_count) || candidate.page_count < 1 || candidate.page_count > 10000)) continue;
     if (field === 'isbn13' && existing?.isbn10 && canonicalIsbn13({isbn10:existing.isbn10}) !== cleanIsbn(candidate?.isbn13)) continue;
     if (field === 'isbn10' && existing?.isbn13 && canonicalIsbn13({isbn10:candidate?.isbn10}) !== cleanIsbn(existing.isbn13)) continue;

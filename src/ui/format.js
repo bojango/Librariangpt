@@ -1,5 +1,6 @@
 import { escapeHtml } from '../utils/text.js';
 import { coverMarkup } from './cover.js';
+import { ORDERED_STATUSES, PRE_ORDERED } from '../utils/book-status.js';
 import { positivePageCount, recordedReadingPageCount } from '../utils/reading-pages.js';
 
 export { escapeHtml as esc };
@@ -70,6 +71,7 @@ const STATUS_CLASSES = new Map([
   ['Currently Reading', 'currently-reading'],
   ['Read', 'read'],
   ['Wishlist', 'wishlist'],
+  [PRE_ORDERED, 'wishlist'],
   ['Owned', 'owned'],
   ['Owned - Unread', 'owned'],
   ['Paused', 'paused'],
@@ -93,7 +95,7 @@ const READING_LIFECYCLE_PILLS = new Set(['Currently Reading', 'Read', 'Paused', 
 
 export function collectionStatusLabel(book = {}) {
   const ownership = String(book.ownership_status || '').trim();
-  if (['Owned', 'On Order', 'Borrowed'].includes(ownership)) return ownership;
+  if (['Owned', 'Borrowed', ...ORDERED_STATUSES].includes(ownership)) return ownership;
   if (book.overall_status === 'Wishlist') return 'Wishlist';
   return ownership || 'Not Owned';
 }
@@ -119,5 +121,5 @@ export function coverPalette(title = '') {
 
 export function cover(book, extraClass = '', options = {}) {
   const [a, b] = coverPalette(book.title);
-  return coverMarkup(book, extraClass, options).replace('class="cover ', `style="--cover-a:${a};--cover-b:${b}" class="cover `);
+  return coverMarkup(book, extraClass, { context: 'mixed', ...options }).replace('class="cover ', `style="--cover-a:${a};--cover-b:${b}" class="cover `);
 }

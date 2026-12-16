@@ -3060,3 +3060,85 @@ html[data-theme="reading-room"] :is(.reading-activity-card, .reading-stats-grid 
 html[data-theme="reading-room"] :is(.reading-activity-card .eyebrow, .reading-stats-grid small) { color: var(--muted) !important; }
 html[data-theme="reading-room"] .reading-stats-grid strong { color: var(--text) !important; }
 html[data-theme="reading-room"] .reading-stats > h2 { color: var(--text) !important; }
+
+.book-bookmark {
+  position: absolute;
+  z-index: 2;
+  inset: 0 7% auto auto;
+  width: 13%;
+  min-width: 12px;
+  aspect-ratio: 1 / 2;
+  display: grid;
+  justify-items: center;
+  align-items: start;
+  padding-top: 5.4%;
+  color: #f7f4ec;
+  background: var(--bookmark-colour);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
+  pointer-events: none;
+}
+.book-bookmark svg {
+  width: 76%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.book-bookmark-completed { --bookmark-colour: #49634e; }
+.book-bookmark-reading { --bookmark-colour: #536b79; }
+.book-bookmark-preordered { --bookmark-colour: #a3824d; color: #201b12; }
+.book-bookmark-upcoming { --bookmark-colour: #d9c9a6; color: #49391e; }
+.book-bookmark-owned { --bookmark-colour: #373d39; }
+.book-bookmark-wishlist { --bookmark-colour: #d9d4c8; color: #524b41; }
+:is(.add30-cover, .profile-history-cover) { position: relative; }
+
+.book-activity {
+  max-width: 650px;
+  margin: 25px 0 22px;
+  text-align: center;
+}
+.book-activity-label {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  color: #856532;
+  font-size: clamp(9px, 2.25vw, 11px);
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.book-activity-tick { width: 1.05em; height: 1.05em; flex: none; }
+.book-activity-tick circle { fill: #49634e; }
+.book-activity-tick path { fill: none; stroke: #f7f4ec; stroke-width: 1.5; }
+.book-activity > .book-activity-date {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(max-content, 43%) minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  margin-top: 3px;
+  color: var(--text);
+  font: 500 clamp(15px, 4.45vw, 21px)/1.2 var(--font-heading, Georgia, serif);
+}
+.book-activity-date > span { white-space: nowrap; }
+.book-activity-date::before, .book-activity-date::after {
+  content: '';
+  border-top: 1px solid var(--muted);
+  opacity: .72;
+}
+.book-activity > .book-activity-note {
+  color: var(--muted);
+  margin-top: 4px;
+  font-size: 10px;
+  line-height: 1.35;
+}
+html[data-theme="terminal"] .book-activity-date { font-family: var(--font-terminal); }
+.book-activity + .rating-primary-row { margin-top: 0; }
+.wishlist-upcoming { margin-bottom: 24px; }
+.shelf-book-date { margin-top: 3px; color: var(--muted); font-size: 10px; }
+@media (max-width: 360px) {
+  .progress-section .progress-actions { flex-wrap: wrap !important; }
+  .progress-section .progress-actions .btn { flex: 1 0 auto; }
+}

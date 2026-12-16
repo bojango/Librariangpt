@@ -19,6 +19,8 @@ const CORS = {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 const clean = (value: any) => String(value ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 const normalise = (value: any) => clean(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^(the|a|an)\s+/, '');
+import { editionPublication } from '../_shared/edition-publication.js';
+
 const publicationYear = (value: any) => {
   const match = String(value ?? '').match(/(?:^|\D)(1[0-9]{3}|20[0-9]{2}|2100)(?:\D|$)/);
   return match ? Number(match[1]) : null;
@@ -219,7 +221,8 @@ Deno.serve(async (request: Request) => {
             isbn13: identifiers.find((value: string) => value.length === 13) || null,
             isbn10: identifiers.find((value: string) => value.length === 10) || null,
             publisher: Array.isArray(edition?.publishers) ? (typeof edition.publishers[0] === 'string' ? edition.publishers[0] : edition.publishers[0]?.name || null) : null,
-            publication_year: publicationYear(edition?.publish_date), publication_date: null,
+            publication_year: publicationYear(edition?.publish_date),
+            ...(identifiers.length ? editionPublication(edition?.publish_date, 'Open Library') : {}),
             country: Array.isArray(edition?.publish_country) ? clean(edition.publish_country[0]) || null : clean(edition?.publish_country) || null,
             language: language(Array.isArray(edition?.languages) ? String(edition.languages[0]?.key || '').split('/').pop() : null),
             format: format(edition?.physical_format), binding: format(edition?.physical_format),
@@ -265,7 +268,7 @@ Deno.serve(async (request: Request) => {
           google_books_volume_id: item.id || null, open_library_work_id: workId || null,
           isbn13: isValidIsbn(isbn13) ? isbn13 : null, isbn10: isValidIsbn(isbn10) ? isbn10 : null,
           publisher: volume.publisher || null, publication_year: publicationYear(volume.publishedDate),
-          publication_date: /^\d{4}-\d{2}-\d{2}$/.test(String(volume.publishedDate || '')) ? volume.publishedDate : null,
+          ...editionPublication(volume.publishedDate, 'Google Books'),
           language: language(volume.language), format: format(volume.printType), binding: null, edition_statement: null,
           page_count: Number(volume.pageCount || 0) || null, cover_url: coverUrl, cover_source: coverUrl ? 'Google Books' : null,
           metadata_source: 'edition_browser_v7_google',
