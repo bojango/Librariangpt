@@ -1,4 +1,4 @@
-const GENERATION = '140';
+const GENERATION = '141';
 const SHELL = `reading-room-shell-v${GENERATION}`;
 const COVERS = 'reading-room-covers-v4';
 const MAX_COVERS = 120;

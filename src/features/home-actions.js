@@ -6,13 +6,14 @@ import { canQueueBook } from './up-next.js';
 import { upNextMetadata, upNextReason, upNextReconsidered, upNextSource } from './up-next-metadata.js';
 
 export function openUpNextDetails(item, books) {
-  const root = showModal(`<div class="upnext-detail-shell" role="dialog" aria-modal="true" aria-labelledby="upnext-detail-title"><button class="upnext-detail-close" type="button" data-close aria-label="Close">×</button><div class="upnext-detail-head">${cover(item, 'upnext-detail-cover')}<div class="upnext-detail-meta"><p class="upnext-source ${item.locked || item.source === 'Manual' ? 'manual' : 'ai'}">${upNextSource(item)}</p><h2 id="upnext-detail-title">${esc(item.title)}</h2><p class="upnext-detail-author">${esc(item.authors || 'Unknown author')}</p>${upNextMetadata(item, { detailed: true })}</div></div><div class="upnext-detail-reason"><h3>Why it’s up next</h3><p>${esc(upNextReason(item))}</p>${upNextReconsidered(item)}</div><div class="upnext-detail-actions"><button class="btn btn-primary" data-read-now type="button">Read now</button><button class="btn" data-open-queued type="button">Open book</button></div></div>`, 'upnext-detail-backdrop');
+  const libraryBook = books.find(book => book.id === item.id);
+  const root = showModal(`<div class="upnext-detail-shell" role="dialog" aria-modal="true" aria-labelledby="upnext-detail-title"><button class="upnext-detail-close" type="button" data-close aria-label="Close">×</button><div class="upnext-detail-head">${cover(item, 'upnext-detail-cover', { context: 'upNext', libraryBook })}<div class="upnext-detail-meta"><p class="upnext-source ${item.locked || item.source === 'Manual' ? 'manual' : 'ai'}">${upNextSource(item)}</p><h2 id="upnext-detail-title">${esc(item.title)}</h2><p class="upnext-detail-author">${esc(item.authors || 'Unknown author')}</p>${upNextMetadata(item, { detailed: true, libraryBook })}</div></div><div class="upnext-detail-reason"><h3>Why it’s up next</h3><p>${esc(upNextReason(item))}</p>${upNextReconsidered(item)}</div><div class="upnext-detail-actions"><button class="btn btn-primary" data-read-now type="button">Read now</button><button class="btn" data-open-queued type="button">Open book</button></div></div>`, 'upnext-detail-backdrop');
   root.querySelector('[data-open-queued]').addEventListener('click', () => { closeModal(); location.hash = `#/book/${encodeURIComponent(item.id)}`; });
   root.querySelector('[data-read-now]').addEventListener('click', async event => {
     const button = event.currentTarget;
     button.disabled = true;
     try {
-      const book = books.find(row => row.id === item.id) || item;
+      const book = libraryBook ?? item;
       await rpc('start_reading', { p_book_id: item.id, p_edition_id: book.current_edition_id || book.display_edition_id || null, p_total_pages: book.total_pages ? Number(book.total_pages) : null });
       closeModal(); toast(`${item.title} is now your current read.`);
       window.dispatchEvent(new CustomEvent('reading-room:refresh'));

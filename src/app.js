@@ -25,6 +25,7 @@ import { readingActivitySection } from './views/reading-activity.js';
 import { attachReadingActivityCarousel } from './features/reading-activity-carousel.js';
 import { localDay, offsetLocalDay, readingActivityData, saveReadingPeriod } from './utils/reading-activity.js';
 import { closeModal, showModal, toast } from './ui/feedback.js';
+import { setRelatedBookLookup } from './features/related-books.js';
 import { openAddBook } from './features/add-book.js';
 import { addToWishlist, confirmPause, openCollectionStatus, openCoverPicker, openDnf, openFinish, openPageCount, openProgress, openReview, openStart, refreshMetadata } from './features/reading-actions.js';
 import { openUpNextDetails, openUpNextManager } from './features/home-actions.js';
@@ -87,6 +88,8 @@ initialiseTheme();
 let preferences = normalisePreferences({ appearanceOverrides: readCachedPreferences().appearanceOverrides });
 applyPreferences(preferences);
 const store = createAppState();
+const lookupLibraryBook = id => store.value.books.find(book => book.id === id);
+setRelatedBookLookup(lookupLibraryBook);
 let router;
 let previousRoute = 'home';
 let dataLoad = null;
@@ -629,7 +632,7 @@ function setUpNext(queue) {
     key === 'queue_updated_at' ? undefined : value);
   if (!current || previousStatus === 'ready' && visible(previous) === visible(queue)) return;
   const template = document.createElement('template');
-  template.innerHTML = upNextShelf(queue);
+  template.innerHTML = upNextShelf(queue, 'ready', store.value.books);
   const next = template.content.firstElementChild;
   const scrollLeft = current.scrollLeft;
   reuseCoverImages(next, collectCoverImages(current), { activate: false });
@@ -1625,7 +1628,7 @@ app.addEventListener('click', async event => {
     return;
   }
   if (target.closest('[data-signout]')) { supabase.auth.signOut(); return; }
-  if (target.closest('[data-add-book]')) { openAddBook(); return; }
+  if (target.closest('[data-add-book]')) { openAddBook(lookupLibraryBook); return; }
   if (target.closest('[data-upnext-id]')) { openUpNextDetails(store.value.upNext.find(item => String(item.queue_id || item.id) === target.closest('[data-upnext-id]').dataset.upnextId), store.value.books); return; }
   if (target.closest('[data-manage-upnext]')) {
     queueManager = openUpNextManager(mutateUpNext);

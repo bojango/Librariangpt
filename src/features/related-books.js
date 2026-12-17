@@ -16,21 +16,26 @@ import {
 let libraryModulePromise = null;
 const libraryModule = () => (libraryModulePromise ||= import('../data/library.js'));
 
-export function bookShelfCard(item, href = null) {
+let lookupLibraryBook = () => null;
+export function setRelatedBookLookup(lookup) {
+  lookupLibraryBook = lookup;
+}
+
+export function bookShelfCard(item, href = null, libraryBook = lookupLibraryBook(item.book_id || (item.kind === 'library' ? item.id : null))) {
   item = normaliseRelatedItem(item);
   if (href) {
     const id = item.book_id || item.id;
-    return `<a class="book-card shelf-book-link" href="${esc(href)}" data-open-book="${esc(id)}" aria-label="Open ${esc(item.title)}">${cardContent(item)}</a>`;
+    return `<a class="book-card shelf-book-link" href="${esc(href)}" data-open-book="${esc(id)}" aria-label="Open ${esc(item.title)}">${cardContent(item, libraryBook)}</a>`;
   }
   const isExternal = item.kind === 'external';
   const attrs = isExternal
     ? `data-related-external="${esc(relatedDiscoveryKey(item))}" tabindex="0" role="button" aria-label="View ${esc(item.title)}"`
     : `data-open-book="${esc(item.book_id || item.id)}" tabindex="0" role="button" aria-label="Open ${esc(item.title)}"`;
-  return `<article class="book-card" ${attrs}>${cardContent(item)}</article>`;
+  return `<article class="book-card" ${attrs}>${cardContent(item, libraryBook)}</article>`;
 }
 
-function cardContent(item) {
-  return `${cover(item)}<div class="book-title">${esc(item.title)}</div><div class="book-author">${esc(item.authors || item.author || 'Unknown author')}</div>`;
+function cardContent(item, libraryBook) {
+  return `${cover(item, '', { libraryBook })}<div class="book-title">${esc(item.title)}</div><div class="book-author">${esc(item.authors || item.author || 'Unknown author')}</div>`;
 }
 
 function shelf(title, note, items,collectionHref=null) {

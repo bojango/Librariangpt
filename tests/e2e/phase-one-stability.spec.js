@@ -208,7 +208,7 @@ test.describe('installed app shell', () => {
       online = false;
       await page.goto(`${url}?after-network-loss`);
       await expect(page.getByLabel('Email')).toBeVisible();
-      await expect(page.locator('meta[name="reading-room-generation"]')).toHaveAttribute('content', '140');
+      await expect(page.locator('meta[name="reading-room-generation"]')).toHaveAttribute('content', '141');
     } finally {
       await new Promise(resolve => proxy.close(resolve));
     }

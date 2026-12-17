@@ -33,25 +33,55 @@ test('partial and unknown releases stay honest, including known historical editi
   assert.equal(completionDate('2030-03-12'), '12th March 2030');
 });
 
-test('select one eligible bookmark after context suppresses obvious states', () => {
-  const all = { ...saved, overall_status: 'Read', ownership_status: 'Pre-ordered', edition_date: '2030-03-10' };
-  assert.equal(bookBookmark(all, 'mixed', now), 'completed');
-  assert.equal(bookBookmark(all, 'detail', now), 'completed');
-  assert.equal(bookBookmark(all, 'history', now), 'preordered');
-  assert.equal(bookBookmark(all, 'upcoming', now), 'preordered');
-  assert.equal(bookBookmark(all, 'wishlist', now), 'preordered');
-  assert.equal(bookBookmark({ ...all, overall_status: 'Currently Reading' }, 'mixed', now), 'reading');
-  assert.equal(bookBookmark({ ...all, overall_status: 'Currently Reading' }, 'reading', now), 'preordered');
-  assert.equal(bookBookmark({ ...saved, edition_date: '2030-03-10' }, 'upcoming', now), null);
-  assert.equal(bookBookmark({ ...saved, edition_date: '2030-03-10' }, 'wishlist', now), 'upcoming');
-  assert.equal(bookBookmark({ ...saved, ownership_status: 'Owned' }, 'mixed', now), 'owned');
-  assert.equal(bookBookmark({ ...saved, overall_status: 'Owned - Unread', ownership_status: 'Owned' }, 'owned', now), null);
-  assert.equal(bookBookmark(saved, 'mixed', now), 'wishlist');
-  assert.equal(bookBookmark(saved, 'wishlist', now), null);
-  assert.equal(bookBookmark(saved, 'detail', now), null);
+test('context can hide the primary bookmark without selecting a lower-priority status', () => {
+  const owned = { ...saved, ownership_status: 'Owned' };
+  const completed = { ...owned, overall_status: 'Read', reading_state: 'current' };
+  const reading = { ...owned, overall_status: 'Currently Reading' };
+  const preordered = { ...saved, ownership_status: 'Pre-ordered', edition_date: '2030-03-10' };
+  const upcoming = { ...saved, edition_date: '2030-03-10' };
+  const cases = [
+    [completed, 'completed', ['detail', 'owned', 'upNext'], ['history', 'wishlist', 'upcoming']],
+    [reading, 'reading', ['owned', 'upNext'], ['reading', 'detail', 'history', 'wishlist']],
+    [preordered, 'preordered', ['detail', 'wishlist', 'upcoming'], ['upNext', 'history']],
+    [upcoming, 'upcoming', ['detail', 'wishlist', 'upNext', 'collection'], ['upcoming', 'history']],
+    [owned, 'owned', [], ['owned', 'upNext', 'detail', 'history', 'wishlist']],
+    [saved, 'wishlist', ['owned'], ['wishlist', 'upNext', 'detail', 'history']]
+  ];
+  for (const [book, status, visible, hidden] of cases) {
+    for (const context of ['mixed', ...visible]) {
+      assert.equal(bookBookmark(book, context, now), status, context);
+    }
+    for (const context of hidden) {
+      assert.equal(bookBookmark(book, context, now), null, context);
+    }
+    assert.equal(bookmarkMarkup(book, 'mixed', now).match(/role="img"/g)?.length, 1);
+  }
+  assert.equal(bookBookmark({ ...preordered, overall_status: 'Read' }, 'upcoming', now), null);
+  assert.equal(bookBookmark({ ...preordered, overall_status: 'Currently Reading' }, 'wishlist', now), null);
   assert.equal(bookBookmark({ ownership_status: 'On Order' }, 'mixed', now), null);
-  assert.equal(bookBookmark({ ...all, overall_status: 'Wishlist', edition_date: '2028-03-10' }, 'detail', now), 'preordered');
-  assert.equal((bookmarkMarkup(all, 'mixed', now).match(/role="img"/g) || []).length, 1);
+  assert.equal(bookBookmark({ overall_status: 'Owned - Unread' }, 'mixed', now), 'owned');
+});
+
+test('pre-ordered remains the primary bookmark after the publication date passes', () => {
+  const preordered = { ...saved, ownership_status: 'Pre-ordered', edition_date: '2030-03-10' };
+  assert.equal(bookBookmark(preordered, 'detail', now), 'preordered');
+  const afterPublication = new Date(2030, 2, 11);
+  assert.equal(releaseInfo(preordered, afterPublication).upcoming, false);
+  assert.equal(bookBookmark(preordered, 'detail', afterPublication), 'preordered');
+  assert.equal(bookBookmark(preordered, 'wishlist', afterPublication), 'preordered');
+  assert.equal(bookBookmark({ ...preordered, ownership_status: 'Owned' }, 'mixed', afterPublication), 'owned');
+});
+
+test('canonical Library status takes precedence over supplementary snapshots', () => {
+  const stale = { ...saved, reading_state: 'completed', completed: true, ownership_status: 'Owned' };
+  const current = { ...saved, overall_status: 'Currently Reading', ownership_status: 'Borrowed' };
+  assert.equal(bookBookmark(stale, 'mixed', now), 'completed');
+  assert.equal(bookBookmark(stale, 'mixed', now, current), 'reading');
+  assert.equal(bookBookmark(stale, 'reading', now, current), null);
+  assert.equal(bookBookmark(stale, 'mixed', now, saved), 'wishlist');
+  assert.equal(bookBookmark(stale, 'mixed', now, { ...saved, overall_status: 'Paused' }), null);
+  assert.equal(bookBookmark({ ...stale, ownership_status: 'Pre-ordered', edition_date: '2030-03-10' },
+    'wishlist', now, { ...saved, edition_date: '2030-03-08' }), null);
 });
 
 test('upcoming Wishlist sorts exact dates first and retains order status independently', () => {

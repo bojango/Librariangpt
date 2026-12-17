@@ -9,8 +9,8 @@ const icons = {
   wishlist: ['Wishlist', '<path d="M8 13.3 2.8 8.1A3 3 0 0 1 7 3.9l1 1 1-1a3 3 0 0 1 4.2 4.2Z"/>']
 };
 
-export function bookmarkMarkup(book, context, now) {
-  const variant = bookBookmark(book, context, now);
+export function bookmarkMarkup(book, context, now, libraryBook) {
+  const variant = bookBookmark(book, context, now, libraryBook);
   if (!variant) return '';
   const [label, icon] = icons[variant];
   return '<span class="book-bookmark book-bookmark-' + variant + '" role="img" aria-label="' + label + '" title="' + label + '"><svg viewBox="0 0 16 16" aria-hidden="true">' + icon + '</svg></span>';
