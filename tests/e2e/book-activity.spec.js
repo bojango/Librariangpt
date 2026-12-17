@@ -16,6 +16,67 @@ function json(route, value) {
   return route.fulfill({ status: 200, json: value, headers: { 'access-control-allow-origin': '*' } });
 }
 
+test('Home suppresses redundant bookmarks while Library, details and journeys show the primary status', async ({ page }) => {
+  const codex = { ...complete, title: 'The Codex' };
+  const riptide = { title: 'Riptide', overall_status: 'Currently Reading', ownership_status: 'Owned' };
+  await mockApp(page, { bookOverrides: codex, otherBookOverrides: riptide });
+  const path = {
+    id: '40000000-0000-0000-0000-000000000001', title: 'Expedition reads', state: 'accepted',
+    progress: { read: 1, total: 2 },
+    entries: [
+      { id: 'first', book: { book_id: 'book-1', title: codex.title, reading_state: 'current' } },
+      { id: 'second', book: { book_id: 'book-2', title: riptide.title, reading_state: 'completed', completed: true } }
+    ]
+  };
+  await page.route(/\/rpc\/read_thematic_paths(?:\?|$)/, route => json(route,
+    new URL(route.request().url()).searchParams.has('p_path') ? path : [{ ...path, timeline: { entries: path.entries } }]));
+
+  await page.goto('/#/home');
+  const finished = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Recently finished', exact: true }) });
+  await expect(finished.getByRole('button', { name: 'Open The Codex' })).toBeVisible();
+  await expect(finished.locator('.book-bookmark')).toHaveCount(0);
+  const current = page.locator('[data-current-card="book-2"]');
+  await expect(current).toBeVisible();
+  await expect(current.locator('.book-bookmark')).toHaveCount(0);
+  const timeline = page.getByRole('region', { name: 'Browse reading journey' });
+  await expect(timeline.locator('.book-bookmark')).toHaveCount(2);
+  await expect(timeline.locator('[data-cover-book-id="book-1"] .book-bookmark')).toHaveAttribute('aria-label', 'Completed');
+  await expect(timeline.locator('[data-cover-book-id="book-2"] .book-bookmark')).toHaveAttribute('aria-label', 'Currently reading');
+
+  await page.getByRole('link', { name: /View journey/ }).click();
+  await expect(page.getByRole('heading', { name: path.title })).toBeVisible();
+  await expect(page.locator('[data-cover-book-id="book-2"] .book-bookmark')).toHaveAttribute('aria-label', 'Currently reading');
+
+  await page.goto('/#/library');
+  const readingCard = page.getByRole('button', { name: 'Open Riptide' });
+  const finishedCard = page.getByRole('button', { name: 'Open The Codex' });
+  await expect(readingCard.locator('.book-bookmark')).toHaveAttribute('aria-label', 'Currently reading');
+  await expect(finishedCard.locator('.book-bookmark')).toHaveAttribute('aria-label', 'Completed');
+  await page.getByRole('button', { name: 'Read', exact: true }).click();
+  await expect(finishedCard).toBeVisible();
+  await expect(finishedCard.locator('.book-bookmark')).toHaveCount(0);
+  await finishedCard.click();
+  await expect(page.locator('.detail-header > .cover .book-bookmark')).toHaveAttribute('aria-label', 'Completed');
+});
+
+test('changing ownership updates bookmarks without reloading the page', async ({ page }) => {
+  const book = { ...future, title: 'Future Fixture' };
+  await mockApp(page, { bookOverrides: book });
+  await page.route('**/rpc/set_library_status', async route => {
+    const { p_status, p_ownership } = route.request().postDataJSON();
+    Object.assign(book, { overall_status: p_status, ownership_status: p_ownership });
+    await json(route, {});
+  });
+  await page.goto('/#/book/book-1');
+  const bookmark = page.locator('.detail-header > .cover .book-bookmark');
+  await expect(bookmark).toHaveAttribute('aria-label', 'Upcoming release');
+  await page.getByRole('button', { name: 'Change library status from Wishlist' }).click();
+  await page.getByRole('button', { name: 'Pre-ordered', exact: true }).click();
+  await expect(bookmark).toHaveAttribute('aria-label', 'Pre-ordered');
+  await page.locator('.bottom-nav [data-route="wishlist"]').click();
+  await expect(page.locator('.wishlist-upcoming .book-bookmark')).toHaveAttribute('aria-label', 'Pre-ordered');
+});
+
 test('activity and bookmark render once between pills and ratings at narrow sizes', async ({ page }) => {
   await bookFixture(page, { ownership_status: 'Pre-ordered' });
   for (const width of [320, 375, 390]) {

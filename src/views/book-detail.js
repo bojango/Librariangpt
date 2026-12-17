@@ -209,7 +209,8 @@ function journeysSection(journeys = [], books = []) {
     const label = journey.association === 'awaiting_approval' ? 'Awaiting approval' : journey.state === 'paused' ? 'Paused journey' : '';
     const cards = (journey.upcoming || []).filter(book => book.book_id || book.work_key).map(book => {
       const id = workRouteId({ book_id: book.book_id, key: book.work_key });
-      return bookShelfCard({ ...book, ...library.get(id), id }, `#/book/${encodeURIComponent(id)}`);
+      const libraryBook = library.get(id);
+      return bookShelfCard({ ...book, ...libraryBook, id }, `#/book/${encodeURIComponent(id)}`, libraryBook);
     }).join('');
     return `<article class="book-journey">
       <h3><a href="#/journey/${encodeURIComponent(journey.id)}">${esc(journey.title)}</a></h3>

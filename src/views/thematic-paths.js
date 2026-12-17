@@ -53,7 +53,7 @@ export function homeJourney(paths = [], library = []) {
     const ownership = journeyOwnership(book);
     const role = past ? 'Completed' : isCurrent ? 'Currently reading' : isFocal ? 'Next in journey' : ownership;
     return `<li class="journey-stop${past ? ' is-completed' : ''}${isFocal ? ' is-focal' : ''}"${isFocal ? ` data-timeline-focal="${esc(entry.id)}"` : ''}>
-      <div class="journey-stop-art"><a href="${link}" tabindex="-1" aria-hidden="true"${live ? ` data-open-book="${esc(book.book_id)}"` : ''}>${cover({ ...book, ...live, id: book.book_id || book.work_key })}</a></div>
+      <div class="journey-stop-art"><a href="${link}" tabindex="-1" aria-hidden="true"${live ? ` data-open-book="${esc(book.book_id)}"` : ''}>${cover({ ...book, ...live, id: book.book_id || book.work_key }, '', { libraryBook: live })}</a></div>
       <div class="journey-stop-rail" aria-hidden="true"><span>${past ? '✓' : isFocal ? '●' : '›'}</span></div>
       <div class="journey-stop-copy"><span class="journey-stop-state">${esc(role)}</span><a href="${link}"${live ? ` data-open-book="${esc(book.book_id)}"` : ''}>${esc(book.title)}</a>
       ${isFocal ? `<span>${esc(book.authors)}</span>` : ''}
@@ -120,7 +120,7 @@ function journeyBook(entry, state, {editable = false, first = false, last = fals
   const lifecycle = skipped && book.reading_state === 'upcoming' ? 'Skipped' : readingLabel[book.reading_state] || 'Upcoming';
   const compatibility = book.compatibility != null || (!book.completed && book.reading_state === 'upcoming')
     ? `<span class="journey-availability">${compatibilityLabel(book)}</span>` : '';
-  const image = cover({...book,...libraryBook,id:key});
+  const image = cover({...book,...libraryBook,id:key}, '', { libraryBook });
   return `<li class="collection-book${skipped ? ' is-skipped' : ''}"><div class="collection-book-cover">${link ? `<a ${link} tabindex="-1" aria-hidden="true">${image}</a>` : image}</div><div class="collection-book-copy"><h3>${title}</h3><p class="collection-author">${esc([book.authors,book.fiction_nonfiction].filter(Boolean).join(' · '))}</p><div class="collection-statuses"><span class="status-pill">${lifecycle}</span>${skipped && lifecycle !== 'Skipped' ? statusPill('Skipped') : ''}${book.completed && book.reading_state !== 'completed' ? statusPill('Previously completed') : ''}${statusPill(ownership)}${availability ? `<span class="journey-availability">${esc(availability)}</span>` : ''}${entry.reader_pinned ? '<span class="status-pill">Reader-pinned</span>' : ''}${book.discovered ? '<span class="status-pill">Librarian discovery</span>' : ''}${compatibility}</div><p class="journey-book-reason">${esc(entry.reasoning)}</p>${order}${research}<div class="path-edit-controls">${bookAction}${acquire}</div>${controls}</div></li>`;
 }
 
@@ -136,13 +136,14 @@ function proposalReview(path,state) {
   return `<section class="journey-review" aria-labelledby="journey-review-title"><h2 id="journey-review-title">${heading}</h2>${proposal.reason === path.origin_reason ? '' : `<p>${esc(proposal.reason)}</p>`}${proposal.before_title ? `<p>Proposed position · Before <strong>${esc(proposal.before_title)}</strong></p>` : ''}${entries}${updates}<div class="path-actions"><button class="btn btn-primary" data-journey-decision="accept">${action}</button><button class="btn btn-quiet" data-journey-decision="decline">Decline</button></div></section>`;
 }
 
-function pendingAdditionReview(path) {
+function pendingAdditionReview(path, books) {
   const additions = path.pending_additions || [];
   if (!additions.length) return '';
   const rows = additions.map(({ id, book, reasoning, before_title: beforeTitle }) => {
     const bookTitle = book?.title || 'Unavailable book';
     const link = book ? bookLink(book) : '';
-    const image = book ? cover({ ...book, id: book.book_id || book.work_key }) : '';
+    const libraryBook = books.find(item => item.id === book?.book_id);
+    const image = book ? cover({ ...book, id: book.book_id || book.work_key }, '', { libraryBook }) : '';
     const title = link ? `<a ${link}>${esc(bookTitle)}</a>` : esc(bookTitle);
     const controls = `<div class="path-actions"><button type="button" class="btn btn-primary" data-journey-addition="${esc(id)}" data-journey-addition-decision="accept" aria-label="Accept ${esc(bookTitle)}" ${path.state === 'paused' || !book ? 'disabled' : ''}>Accept</button>
       <button type="button" class="btn btn-quiet" data-journey-addition="${esc(id)}" data-journey-addition-decision="reject" aria-label="Reject ${esc(bookTitle)}">Reject</button></div>`;
@@ -169,5 +170,5 @@ export function thematicPathView(state, path, {loading = false, error = false} =
   const reviewHistory = decisions.length ? `<details class="journey-revisions"><summary>Addition decisions</summary><ul>${decisions.map(item => `<li><p><strong>${item.action === 'accept_addition' ? 'Accepted' : 'Rejected'}</strong> ${esc(item.title)} · ${fmtDate(item.recorded_at)}</p></li>`).join('')}</ul></details>` : '';
   const warnings = path.reading_order?.filter(item => orderLabel[item.level] && !item.completed && !item.overridden) || path.order_warnings;
   const moveable = entry => entry?.book?.reading_state === 'upcoming' && !entry.book.completed && !entry.reader_pinned && entry.selection !== 'skipped';
-  return shell(`<header class="collection-heading"><p class="eyebrow">Librarian journey · ${path.current_focus ? 'Current focus' : stateLabel[path.state] || 'Open'}</p><h1 tabindex="-1">${esc(path.title)}</h1><p>${esc(path.description)}</p><div class="journey-origin"><h2>Why the Librarian created it</h2><p>${esc(path.origin_reason)}</p></div>${path.progress.total ? journeyProgress(path) : ''}</header>${management}${edit}${pendingAdditionReview(path)}${proposalReview(path,state)}${path.entries.length ? `<section><h2>Reading order</h2>${editable ? '<p class="journey-book-reason">The Librarian can reorder upcoming books. Pinned positions stay where you put them.</p>' : ''}${history}<ol class="collection-book-list">${path.entries.map((entry,index) => journeyBook(entry,state,{editable,first:!moveable(path.entries[index-1]),last:!moveable(path.entries[index+1]),actions:path.state!=='archived',warnings})).join('')}</ol></section>` : ''}${reviewHistory}`);
+  return shell(`<header class="collection-heading"><p class="eyebrow">Librarian journey · ${path.current_focus ? 'Current focus' : stateLabel[path.state] || 'Open'}</p><h1 tabindex="-1">${esc(path.title)}</h1><p>${esc(path.description)}</p><div class="journey-origin"><h2>Why the Librarian created it</h2><p>${esc(path.origin_reason)}</p></div>${path.progress.total ? journeyProgress(path) : ''}</header>${management}${edit}${pendingAdditionReview(path, state.books)}${proposalReview(path,state)}${path.entries.length ? `<section><h2>Reading order</h2>${editable ? '<p class="journey-book-reason">The Librarian can reorder upcoming books. Pinned positions stay where you put them.</p>' : ''}${history}<ol class="collection-book-list">${path.entries.map((entry,index) => journeyBook(entry,state,{editable,first:!moveable(path.entries[index-1]),last:!moveable(path.entries[index+1]),actions:path.state!=='archived',warnings})).join('')}</ol></section>` : ''}${reviewHistory}`);
 }

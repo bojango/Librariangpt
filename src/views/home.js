@@ -54,19 +54,19 @@ function currentReading(state) {
   return `<div class="current-reading-carousel-v36" data-carousel><div class="current-reading-track-v36" aria-label="Currently reading books">${cards}</div><div class="current-reading-dots-v36"><div class="current-reading-dot-rail-v36">${books.map((book, index) => `<button class="current-reading-dot-v36" data-carousel-dot="${index}" aria-label="Show ${esc(book.title)}"></button>`).join('')}<span class="current-reading-indicator-v36" aria-hidden="true"></span></div></div></div>`;
 }
 
-function upNextCard(item) {
-  return `<article class="upnext-card" data-upnext-id="${item.queue_id || item.id}" tabindex="0" role="button">${cover(item, 'upnext-cover')}<div class="upnext-copy"><div class="upnext-card-top"><span class="upnext-position">${item.position}</span><p class="upnext-source ${item.locked || item.source === 'Manual' ? 'manual' : 'ai'}">${upNextSource(item)}</p></div><h3>${esc(item.title)}</h3><p class="upnext-author">${esc(item.authors || 'Unknown author')}</p>${upNextMetadata(item)}<p class="upnext-reason">${esc(upNextReason(item))}</p></div></article>`;
+function upNextCard(item, libraryBook) {
+  return `<article class="upnext-card" data-upnext-id="${item.queue_id || item.id}" tabindex="0" role="button">${cover(item, 'upnext-cover', { context: 'upNext', libraryBook })}<div class="upnext-copy"><div class="upnext-card-top"><span class="upnext-position">${item.position}</span><p class="upnext-source ${item.locked || item.source === 'Manual' ? 'manual' : 'ai'}">${upNextSource(item)}</p></div><h3>${esc(item.title)}</h3><p class="upnext-author">${esc(item.authors || 'Unknown author')}</p>${upNextMetadata(item, { libraryBook })}<p class="upnext-reason">${esc(upNextReason(item))}</p></div></article>`;
 }
 
-export function upNextShelf(queue, status = 'ready') {
+export function upNextShelf(queue, status = 'ready', books = []) {
   if (status == null) return '<div class="empty-shelf" role="status" data-initial-pending>Loading Up Next…</div>';
   if (status === 'unavailable') return '<div class="empty-shelf" role="status">Up Next is temporarily unavailable.</div>';
   const visible = queue.slice(0, VISIBLE_UP_NEXT_COUNT);
-  return visible.length ? `<div class="upnext-row">${visible.map(upNextCard).join('')}</div>` : `<div class="empty-shelf">${status === 'cached' ? 'The saved queue is empty.' : 'Nothing queued yet.'}</div>`;
+  return visible.length ? `<div class="upnext-row">${visible.map(item => upNextCard(item, books.find(book => book.id === item.id))).join('')}</div>` : `<div class="empty-shelf">${status === 'cached' ? 'The saved queue is empty.' : 'Nothing queued yet.'}</div>`;
 }
 
 function upNext(state) {
-  return `<section class="section up-next-section" id="up-next-section"><div class="section-header"><h2>${uiCopyHtml('home.upNext')}</h2><button class="upnext-manage" data-manage-upnext type="button">${uiCopyHtml('home.manage')}</button></div>${upNextShelf(state.upNext, state.queueStatus)}</section>`;
+  return `<section class="section up-next-section" id="up-next-section"><div class="section-header"><h2>${uiCopyHtml('home.upNext')}</h2><button class="upnext-manage" data-manage-upnext type="button">${uiCopyHtml('home.manage')}</button></div>${upNextShelf(state.upNext, state.queueStatus, state.books)}</section>`;
 }
 
 function recommendationCard(item, libraryBook) {
@@ -76,7 +76,7 @@ function recommendationCard(item, libraryBook) {
   const timely = assessment.relevance ? `<span class="recommended-badge recommendation-timely">Now ${assessment.relevance}/10</span>` : '';
   const badges = fit || timely ? `<div class="recommended-card-top">${fit}${timely}</div>` : '';
   const reason = assessment.whyNow || assessment.why;
-  return `<a class="recommended-card ${item.recommendation_strength === 'Wildcard' ? 'is-wildcard' : ''}" href="#/book/${encodeURIComponent(item.id)}" data-open-book="${esc(item.id)}" aria-label="Open recommendation for ${esc(item.title)}">${cover({ ...item, ...libraryBook }, 'recommended-cover')}<div class="recommended-copy">${badges}<h3>${esc(item.title)}</h3><p class="recommended-author">${esc(item.authors || 'Unknown author')}</p>${reason ? `<p class="recommended-reason">${esc(reason)}</p>` : ''}${recommendationAssessmentMeta(assessment)}</div></a>`;
+  return `<a class="recommended-card ${item.recommendation_strength === 'Wildcard' ? 'is-wildcard' : ''}" href="#/book/${encodeURIComponent(item.id)}" data-open-book="${esc(item.id)}" aria-label="Open recommendation for ${esc(item.title)}">${cover({ ...item, ...libraryBook }, 'recommended-cover', { libraryBook })}<div class="recommended-copy">${badges}<h3>${esc(item.title)}</h3><p class="recommended-author">${esc(item.authors || 'Unknown author')}</p>${reason ? `<p class="recommended-reason">${esc(reason)}</p>` : ''}${recommendationAssessmentMeta(assessment)}</div></a>`;
 }
 
 export function homeRecommendationsSection(state) {
@@ -86,7 +86,7 @@ export function homeRecommendationsSection(state) {
   const empty = status === 'unavailable' ? 'Recommendations are temporarily unavailable.'
     : status === 'cached' ? 'No recommendations in the saved library.'
     : status === 'ready' || status === undefined ? 'No active recommendations right now.' : 'Loading recommendations…';
-  return `<section class="section ai-recommended-section" id="ai-recommended-section"><div class="section-header"><h2>${uiCopyHtml('home.recommended')}</h2><button class="recommended-more" data-route="recommendations" type="button" ${state.aiRecommendations.length ? '' : 'disabled'}>${uiCopyHtml('home.seeMore')}</button></div>${picks.length ? `<div class="recommended-row">${picks.map(item => recommendationCard(item, library.get(item.id || item.book_id))).join('')}</div>` : `<div class="empty-shelf" role="status" ${status === null ? 'data-initial-pending' : ''}>${empty}</div>`}</section>`;
+  return `<section class="section ai-recommended-section" id="ai-recommended-section"><div class="section-header"><h2>${uiCopyHtml('home.recommended')}</h2><button class="recommended-more" data-route="recommendations" type="button" ${state.aiRecommendations.length ? '' : 'disabled'}>${uiCopyHtml('home.seeMore')}</button></div>${picks.length ? `<div class="recommended-row">${picks.map(item => recommendationCard(item, library.get(item.book_id ?? item.id))).join('')}</div>` : `<div class="empty-shelf" role="status" ${status === null ? 'data-initial-pending' : ''}>${empty}</div>`}</section>`;
 }
 
 export function homeView(state) {

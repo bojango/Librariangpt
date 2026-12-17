@@ -29,7 +29,7 @@ function identity(book) {
   return String(book.id || book.book_id || book.recommendation_id || `${book.title || 'book'}:${book.authors || ''}`);
 }
 
-export function coverMarkup(book, extraClass = '', { eager = false, high = false, context, now } = {}) {
+export function coverMarkup(book, extraClass = '', { eager = false, high = false, context, now, libraryBook } = {}) {
   const url = String(book.cover_url || '');
   const key = identity(book);
   const bookId = String(book.id || book.book_id || book.recommendation_id || '');
@@ -37,7 +37,7 @@ export function coverMarkup(book, extraClass = '', { eager = false, high = false
     ? `<img class="cover-image" src="${escapeHtml(url)}" data-cover-url="${escapeHtml(url)}" alt="Cover of ${escapeHtml(book.title)}" loading="${eager || high ? 'eager' : 'lazy'}" fetchpriority="${high ? 'high' : 'auto'}" decoding="async" width="400" height="600">`
     : '';
   coverEvent('cover_markup_created', { book_id: book.id || book.book_id || book.recommendation_id || null, provider_domain: safeDomain(url), loading: eager || high ? 'eager' : 'lazy', fetch_priority: high ? 'high' : 'auto', has_cover: Boolean(url) });
-  return `<div class="cover ${extraClass}" data-cover-key="${escapeHtml(key)}" data-cover-book-id="${escapeHtml(bookId)}" data-cover-url="${escapeHtml(url)}"><div class="cover-fallback"><small>${escapeHtml(book.primary_genre || 'Library')}</small><strong>${escapeHtml(book.title)}</strong></div>${image}${bookmarkMarkup(book, context, now)}</div>`;
+  return `<div class="cover ${extraClass}" data-cover-key="${escapeHtml(key)}" data-cover-book-id="${escapeHtml(bookId)}" data-cover-url="${escapeHtml(url)}"><div class="cover-fallback"><small>${escapeHtml(book.primary_genre || 'Library')}</small><strong>${escapeHtml(book.title)}</strong></div>${image}${bookmarkMarkup(book, context, now, libraryBook)}</div>`;
 }
 
 function reveal(image) {

@@ -74,14 +74,17 @@ const CONTEXTS = {
   mixed: PRIORITY,
   owned: PRIORITY.filter(kind => kind !== 'owned'),
   wishlist: ['preordered', 'upcoming'],
-  reading: PRIORITY.filter(kind => kind !== 'reading'),
-  history: PRIORITY.filter(kind => kind !== 'completed'),
-  upcoming: ['preordered']
+  reading: [],
+  history: [],
+  upcoming: ['preordered'],
+  upNext: ['completed', 'reading', 'upcoming'],
+  collection: ['upcoming']
 };
 
-export function bookBookmark(book, context, now) {
+export function bookBookmark(book, context, now, libraryBook) {
   const available = CONTEXTS[context];
-  if (!available) return null;
+  if (!available?.length) return null;
+  book = libraryBook ?? book;
   const owned = book.ownership_status === 'Owned' || (!book.ownership_status && book.overall_status === 'Owned - Unread');
   const states = {
     completed: book.overall_status === 'Read' || book.reading_state === 'completed' || book.completed === true,
@@ -91,5 +94,6 @@ export function bookBookmark(book, context, now) {
     owned,
     wishlist: book.overall_status === 'Wishlist'
   };
-  return available.find(kind => states[kind]) || null;
+  const primary = PRIORITY.find(kind => states[kind]);
+  return available.includes(primary) ? primary : null;
 }

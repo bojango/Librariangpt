@@ -36,11 +36,11 @@ export function upNextReconsidered(item) {
   return `<small>Reconsidered <time datetime="${date.toISOString()}">${esc(text)}</time></small>`;
 }
 
-export function upNextMetadata(item, { detailed = false } = {}) {
+export function upNextMetadata(item, { detailed = false, libraryBook } = {}) {
   const facts = [];
   const pages = Number(item.total_pages ?? item.edition_page_count);
   if (Number.isFinite(pages) && pages > 0) facts.push(datum('pages', `${Math.round(pages)} pages`, 'Length'));
-  facts.push(datum('ownership', upNextOwnership(item), 'Availability'));
+  facts.push(datum('ownership', upNextOwnership(libraryBook ?? item), 'Availability'));
   const fit = Number(item.ai_score);
   if (item.decision_origin !== 'librarian' && item.ai_score != null && Number.isFinite(fit)) {
     facts.push(datum('fit', detailed ? `Next Fit ${fit.toFixed(1)}/10` : `${fit.toFixed(1)}/10`, 'Next Fit'));
