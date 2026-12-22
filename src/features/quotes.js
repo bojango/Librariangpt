@@ -74,7 +74,8 @@ function reviewScan(book,ocrText){
 
 function openManual(book,existing=null){
  const editing=Boolean(existing);
- modalRoot.innerHTML=`<div class="modal-backdrop quote-modal-backdrop-v40"><div class="modal quote-modal-v40"><div class="quote-modal-head-v40"><div><p class="eyebrow">${editing?'Edit passage':'Manual entry'}</p><h2>${editing?'Edit quote':'Save a quote'}</h2></div><button class="quote-close-v40" type="button" data-quote-close aria-label="Close">×</button></div><form id="quote-save-form-v40" class="form-stack">${quoteFields(book,existing||{})}<div class="modal-actions"><button class="btn" type="button" data-quote-close>Cancel</button><button class="btn btn-primary" type="submit">${editing?'Save changes':'Save quote'}</button></div></form></div></div>`;
+ const pinField = editing ? `<label><input type="checkbox" name="is_pinned" ${existing.is_pinned ? 'checked' : ''}> Pin quote</label>` : '';
+ modalRoot.innerHTML=`<div class="modal-backdrop quote-modal-backdrop-v40"><div class="modal quote-modal-v40"><div class="quote-modal-head-v40"><div><p class="eyebrow">${editing?'Edit passage':'Manual entry'}</p><h2>${editing?'Edit quote':'Save a quote'}</h2></div><button class="quote-close-v40" type="button" data-quote-close aria-label="Close">×</button></div><form id="quote-save-form-v40" class="form-stack">${quoteFields(book,existing||{})}${pinField}<div class="modal-actions"><button class="btn" type="button" data-quote-close>Cancel</button><button class="btn btn-primary" type="submit">${editing?'Save changes':'Save quote'}</button></div></form></div></div>`;
  modalRoot.querySelectorAll('[data-quote-close]').forEach(x=>x.addEventListener('click',closeModal));bindSaveForm(book,existing?.capture_method||'manual',existing?.id||null);
 }
 
@@ -86,7 +87,11 @@ function bindSaveForm(book,captureMethod,quoteId=null){
    e.preventDefault();const button=e.currentTarget.querySelector('button[type="submit"]');button.disabled=true;button.textContent='Saving…';
    try{
      const values=formValues();if(!values.quote_text.trim())throw new Error('Add the quote or passage before saving.');if(values.page_start&&values.page_end&&values.page_end<values.page_start)throw new Error('End page cannot be before the start page.');
-     if(quoteId){const {error}=await supabase.from('book_quotes').update(values).eq('id',quoteId);if(error)throw error;}
+     if (quoteId) {
+       values.is_pinned = e.currentTarget.elements.is_pinned.checked;
+       const { error } = await supabase.from('book_quotes').update(values).eq('id', quoteId);
+       if (error) throw error;
+     }
      else {const session=await latestSession(book.id);const payload={...values,id:newQuoteId,book_id:book.id,edition_id:session?.edition_id||book.current_edition_id||book.display_edition_id||book.reference_edition_id||null,session_id:session?.id||null,capture_method:captureMethod==='scan'?'scan':'manual'};const {error}=await supabase.from('book_quotes').upsert(payload,{onConflict:'id'});if(error)throw error;}
      closeModal();toast(quoteId?'Quote updated.':'Quote saved.');window.dispatchEvent(new CustomEvent('reading-room:refresh'));
    }catch(err){toast(err?.message||'Could not save quote',true);button.disabled=false;button.textContent=quoteId?'Save changes':'Save quote';}

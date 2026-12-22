@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 // Exercise the shipped bundle and handlers with isolated, mutable HTTP fixtures.
 // Every Supabase request is intercepted; these tests never write real library data.
-async function isolatedProfile(page, { theme = 'reading-room', feedError = false, feedDelay = 0 } = {}) {
+async function isolatedProfile(page, { theme = 'reading-room', feedError = false, feedDelay = 0, reviewNotes, initialQuotes = [] } = {}) {
   const user = { id:'10000000-0000-0000-0000-000000000001',aud:'authenticated',role:'authenticated',user_metadata:{full_name:'Calum'} };
   const jwt = [{alg:'HS256',typ:'JWT'},{sub:user.id,role:'authenticated',aud:'authenticated',exp:Math.floor(Date.now()/1000)+3600}].map(x=>Buffer.from(JSON.stringify(x)).toString('base64url')).join('.')+'.test';
   await page.addInitScript(({user,jwt,theme}) => {
@@ -11,9 +11,10 @@ async function isolatedProfile(page, { theme = 'reading-room', feedError = false
     localStorage.setItem('reading-room-theme',theme);
   },{user,jwt,theme});
   const book = { id:'20000000-0000-0000-0000-000000000001',title:'Gateway',authors:'Frederik Pohl',overall_status:'Read',user_rating_5:3.8,ownership_status:'Owned',primary_genre:'Science Fiction',total_pages:280,started_at:'2026-01-01',completed_at:'2026-01-05',cover_url:'/icons/icon-192.png',synopsis:'A test book.' };
-  const current = {...book,id:'20000000-0000-0000-0000-000000000002',title:'Thunderhead',overall_status:'Currently Reading',current_page:40,completed_at:null,user_rating_5:null};
+  const current = {...book,id:'20000000-0000-0000-0000-000000000002',title:'Thunderhead',overall_status:'Currently Reading',current_page:40,completed_at:null,user_rating_5:null,review_notes:reviewNotes};
   let profile = {display_name:'Calum',handle:'@calum',library_name:'Alder Creek Library',short_bio:'An obsolete biography.',avatar_path:null};
-  let quotes = []; let avatarUploads = 0; let failFeed = feedError;
+  const quotes = initialQuotes.map(quote => ({ book_id: current.id, is_pinned: false, ...quote }));
+  let avatarUploads = 0; let failFeed = feedError;
   const signals = [{id:'signal',dimension:'Discovery',preference:'Enjoys exploring unfamiliar worlds through gradual discovery, with a clear sense of progression and grounded explanations. Prefers stories whose secrets reward close attention.',direction:'Positive',strength:'Strong',confidence:'High',evidence_count:4,last_updated:'2026-10-10',taste_evidence:[{book_id:book.id,relation:'supports',weight:1,book}]}];
   const events = Array.from({length:25},(_,i)=>({id:`40000000-0000-0000-0000-${String(100-i).padStart(12,'0')}`,event_type:i===1?'librarian':i%2?'wishlist':'started',source:'system',occurred_at:new Date(Date.now()-(i+1)*3600000).toISOString(),book_id:current.id,metadata:{},hashtags:[i===1?'librarian':i%2?'wishlist':'started'],content:i===1?'A reading reflection.':null}));
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
@@ -55,9 +56,15 @@ async function isolatedProfile(page, { theme = 'reading-room', feedError = false
         return json(null);
       }
       if(request.method()==='PATCH') {
-        const id=url.searchParams.get('id').slice(3);const payload=request.postDataJSON();Object.assign(quotes.find(q=>q.id===id),payload);Object.assign(events.find(e=>e.quote_id===id).metadata,payload);return json(null);
+        const id=url.searchParams.get('id').slice(3);const payload=request.postDataJSON();Object.assign(quotes.find(q=>q.id===id),payload);const event=events.find(e=>e.quote_id===id);if(event)Object.assign(event.metadata,payload);return json(null);
       }
-      return json(quotes);
+      if (request.method() === 'DELETE') {
+        const index = quotes.findIndex(quote => `eq.${quote.id}` === url.searchParams.get('id'));
+        if (index >= 0) quotes.splice(index, 1);
+        return json(null);
+      }
+      return json(quotes.filter(quote => `eq.${quote.book_id}` === url.searchParams.get('book_id'))
+        .sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)));
     }
     if(path.includes('/rest/v1/reading_time_sessions')) return json([{id:'time',book_id:book.id,started_at:'2026-01-01T10:00:00Z',ended_at:'2026-01-01T11:00:00Z',session_kind:'reading'}]);
     if(path.includes('/rest/v1/books')) return json({metadata_status:'complete'});
@@ -133,6 +140,78 @@ test('quotes saved and edited through existing controls appear once with exact t
   await page.locator('#quote-text-v40').fill(text);await page.locator('#quote-page-start-v40').fill('12');await page.locator('#quote-page-end-v40').fill('14');await page.locator('#quote-chapter-v40').fill('Three');await page.locator('#quote-note-v40').fill('Personal note');await page.getByRole('button',{name:'Save quote',exact:true}).click();await expect(page.locator('#toast')).toHaveText('Quote saved.');expect(mock.quotes[0].quote_text).toBe(text);
   await expect(page.locator('[data-quote-edit]')).toHaveCount(1);await page.locator('[data-quote-edit]').click();await page.locator('#quote-text-v40').fill(text+'\nEdited');await page.getByRole('button',{name:'Save changes',exact:true}).click();await expect(page.locator('#toast')).toHaveText('Quote updated.');
   await page.locator('[data-back]').click();await page.locator('.feed-filters [data-feed-filter="quotes"]').click();await expect(page.locator('.activity-card')).toHaveCount(1);await expect(page.locator('.feed-quotation')).toHaveText(text+'\nEdited');await expect(page.locator('.activity-book')).toContainText('p. 12–14 · Chapter Three');await expect(page.locator('.activity-card em')).toHaveCount(0);expect(mock.errors).toEqual([]);
+});
+
+test('book detail keeps pinned quotes first through reloads and places Your review below Book details', async ({ page }) => {
+  const initialQuotes = [
+    { id: 'c', quote_text: 'Newer pinned', created_at: '2026-01-03', page_start: 10, is_pinned: true },
+    { id: 'd', quote_text: 'Newer unpinned', created_at: '2026-01-02', page_start: 5 },
+    { id: 'b', quote_text: 'Earlier pinned', created_at: '2026-01-01', page_start: 30, is_pinned: true },
+    { id: 'a', quote_text: 'First added', created_at: '2026-01-01', page_start: 50 },
+  ];
+  const reviewNotes = 'This review belongs next to the book details.';
+  const mock = await isolatedProfile(page, { initialQuotes, reviewNotes });
+  const quoteRequest = page.waitForRequest(request => request.method() === 'GET' && request.url().includes('/rest/v1/book_quotes'));
+  await page.locator('.activity-book').first().click();
+  const params = new URL((await quoteRequest).url()).searchParams;
+  expect(params.get('order')).toBe('is_pinned.desc,created_at.asc,id.asc');
+  expect(params.get('select').split(',')).toContain('is_pinned');
+
+  const passages = page.locator('.saved-quote-v40:visible blockquote');
+  const toggle = page.locator('[data-quote-toggle]');
+  await expect(passages).toHaveText(['Earlier pinned', 'Newer pinned']);
+  await expect(toggle).toHaveText('Read more +');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  const editStyle = await page.locator('[data-quote-edit]').first().evaluate(button => {
+    const style = getComputedStyle(button);
+    return { font: style.font, color: style.color, decoration: style.textDecorationLine, offset: style.textUnderlineOffset };
+  });
+  await expect(toggle).toHaveCSS('font', editStyle.font);
+  await expect(toggle).toHaveCSS('color', editStyle.color);
+  await expect(toggle).toHaveCSS('text-decoration-line', editStyle.decoration);
+  await expect(toggle).toHaveCSS('text-underline-offset', editStyle.offset);
+  await toggle.click();
+  await expect(passages).toHaveText(['Earlier pinned', 'Newer pinned', 'First added', 'Newer unpinned']);
+  await expect(toggle).toHaveText('Read less −');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
+  await expect(passages).toHaveText(['Earlier pinned', 'Newer pinned']);
+  await toggle.click();
+
+  const pin = page.getByRole('checkbox', { name: 'Pin quote' });
+  const save = page.getByRole('button', { name: 'Save changes', exact: true });
+  await page.locator('[data-quote-edit="a"]').click();
+  await expect(pin).not.toBeChecked();
+  await pin.check();
+  await save.click();
+  await expect(page.locator('#toast')).toHaveText('Quote updated.');
+  await expect(passages).toHaveText(['First added', 'Earlier pinned']);
+  await page.reload();
+  await expect(passages).toHaveText(['First added', 'Earlier pinned']);
+  await page.locator('[data-quote-edit="a"]').click();
+  await expect(pin).toBeChecked();
+  await pin.uncheck();
+  await save.click();
+  await expect(page.locator('#toast')).toHaveText('Quote updated.');
+  await expect(passages).toHaveText(['Earlier pinned', 'Newer pinned']);
+  await page.reload();
+  await expect(passages).toHaveText(['Earlier pinned', 'Newer pinned']);
+
+  const review = page.locator('.visible-metadata + .review-panel:has(+ .metadata-accordion)');
+  await expect(review).toContainText(reviewNotes);
+  await review.getByRole('button', { name: 'Edit rating & review' }).click();
+  await expect(page.getByLabel('Review notes')).toHaveValue(reviewNotes);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  await toggle.click();
+  await page.locator('[data-quote-delete="d"]').click();
+  await page.locator('#quote-delete-confirm-v40').click();
+  await expect(page.locator('#toast')).toHaveText('Quote deleted.');
+  await page.locator('[data-quote-delete="c"]').click();
+  await page.locator('#quote-delete-confirm-v40').click();
+  await expect(passages).toHaveText(['Earlier pinned', 'First added']);
+  await expect(toggle).toHaveCount(0);
+  expect(mock.errors).toEqual([]);
 });
 
 test('feed failure is independent of profile, supports retry after a legacy skin preference', async ({page},info) => {
