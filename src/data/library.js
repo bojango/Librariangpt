@@ -263,7 +263,7 @@ export function loadBookDetail(bookId, paths = [], { onCore } = {}) {
       if (book) onCore?.(result);
       return result;
     })();
-    const [base, ratings, recommendation, quotes, refreshState, latestReadingNote, accolades, readingTimeSessions, context] = await Promise.all([
+    const [base, ratings, recommendation, quotes, refreshState, latestReadingNote, accolades, readingTimeSessions, finalReview, context] = await Promise.all([
       core,
       optional(supabase.from('public_ratings').select('provider,rating_5,rating_count,review_count,source_url,is_primary,fetched_at').eq('book_id', bookId).order('is_primary', { ascending: false }).order('fetched_at', { ascending: false })),
       optional(supabase.from('recommendations').select('why_recommended,match_score_10,outcome,recommendation_strength,date_recommended').eq('book_id', bookId).order('date_recommended', { ascending: false }).limit(1).maybeSingle(), null),
@@ -271,13 +271,17 @@ export function loadBookDetail(bookId, paths = [], { onCore } = {}) {
       optional(supabase.from('rating_refresh_state').select('last_attempted_at,last_success_at,next_retry_at,failure_count').eq('book_id', bookId).eq('provider', 'Goodreads').maybeSingle(), null),
       optional(supabase.from('v_latest_reading_card_notes').select('book_id,session_id,note_text,page,progress_percent,source,generated_at').eq('book_id', bookId).maybeSingle(), null)
       ,optional(supabase.from('book_accolades').select('id,book_id,accolade_id,year,category,result,source_url,source_name,verified,sort_order,accolade:accolades(id,name,short_name,type,logo_url,logo_alt,official_url,logo_source_url,logo_source_name)').eq('book_id', bookId).eq('verified', true).order('sort_order', { ascending: true, nullsFirst: false }).order('year', { ascending: false, nullsFirst: false })),
-      optional(loadReadingTimeSessions({ bookId }), null), supplemental
+      optional(loadReadingTimeSessions({ bookId }), null),
+      optional(supabase.from('reading_sessions').select('final_review_summary').eq('book_id', bookId)
+        .eq('status', 'Completed').not('final_review_summary', 'is', null)
+        .order('completed_at', { ascending: false }).order('id', { ascending: false }).limit(1).maybeSingle(), null),
+      supplemental
     ]);
     if (contextError) throw contextError;
     const availability = context?.book?.available_on || base.book?.expected_available_on;
     return {
       ...base, book: base.book && { ...base.book, available_on: availability }, ratings, recommendation: context?.recommendation || recommendation,
-      quotes, refreshState, latestReadingNote, accolades, readingTimeSessions,
+      quotes, refreshState, latestReadingNote, accolades, readingTimeSessions, finalReview: finalReview?.final_review_summary,
       journeys: await journeys, readingOrder: context?.reading_order
     };
   });

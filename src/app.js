@@ -1,5 +1,5 @@
 import { clearInflightRequests, setNetworkDiagnosticHook, supabase } from './data/supabase.js';
-import { loadTimeSession, loadNfcDestination, loadPendingStart, controlTimeSession, setTimeSessionKind, finishTimeSession } from './data/nfc.js';
+import { loadTimeSession, loadNfcDestination, loadPendingStart, controlTimeSession, finishTimeSession } from './data/nfc.js';
 import { readingSessionFinishView } from './views/reading-session-finish.js';
 import { readingSessionActiveView } from './views/reading-session-active.js';
 import { attachSessionDisplay, createNfcLifecycleCheck } from './features/reading-session.js';
@@ -1592,17 +1592,6 @@ app.addEventListener('click', async event => {
     });
     return;
   }
-  if (target.closest('[data-nfc-skip]')) {
-    const button = target.closest('[data-nfc-skip]'); button.disabled = true;
-    try {
-      const form = button.closest('.reading-session-finish')?.querySelector('#nfc-finish-form');
-      await setTimeSessionKind(button.dataset.nfcSkip, form?.elements.kind?.value || 'reading');
-      const result = await finishTimeSession(button.dataset.nfcSkip, null, true);
-      invalidateData();
-      router.navigate({ name: 'book', bookId: result.book_id }, { replace: true });
-    } catch (error) { button.disabled = false; toast(error.message || 'Could not skip page entry.', true); }
-    return;
-  }
   if (target.closest('[data-avatar-menu]')) { openAvatarMenu(); return; }
   const profileTab = target.closest('[data-profile-tab]');
   if (profileTab) {
@@ -1758,15 +1747,33 @@ app.addEventListener('submit', async event => {
   }
   if (event.target.matches('#nfc-finish-form')) {
     event.preventDefault();
-    const form = event.target; const button = form.querySelector('[type="submit"]'); button.disabled = true;
+    const form = event.target;
+    if (form.dataset.saving) return;
+    const action = event.submitter?.value ?? form.querySelector('[data-nfc-primary]').value;
+    const skip = action === 'skip';
+    const finishBook = action === 'finish';
+    if (!skip && !form.elements.page.reportValidity()) return;
+    if (finishBook && !form.elements.rating.reportValidity()) return;
+    const request = {
+      page: skip ? null : form.elements.page.valueAsNumber,
+      skip, finishBook, kind: form.elements.kind.value,
+      rating: finishBook && form.elements.rating.value ? form.elements.rating.valueAsNumber : null,
+      readingSessionId: finishBook ? form.dataset.readingSessionId : null
+    };
+    const controls = [...form.elements].filter(control => !control.disabled);
+    form.dataset.saving = 'true';
+    controls.forEach(control => { control.disabled = true; });
+    const errorMessage = form.querySelector('[data-nfc-error]');
+    errorMessage.textContent = '';
     try {
-      const page = Number(form.elements.page.value);
-      if (!form.elements.page.value || !Number.isInteger(page) || page < 0) throw new Error('Enter a non-negative current page.');
-      await setTimeSessionKind(form.dataset.sessionId, form.elements.kind.value);
-      const result = await finishTimeSession(form.dataset.sessionId, page);
-      await loadSnapshot({ invalidate: true });
+      const result = await finishTimeSession(form.dataset.sessionId, request);
+      await loadSnapshot({ invalidate: true }).catch(() => {});
       router.navigate({ name: 'book', bookId: result.book_id }, { replace: true });
-    } catch (error) { form.querySelector('[data-nfc-error]').textContent = error.message || 'Could not save page.'; button.disabled = false; }
+    } catch (error) {
+      errorMessage.textContent = error.message || 'Could not save session.';
+      controls.forEach(control => { control.disabled = false; });
+      delete form.dataset.saving;
+    }
     return;
   }
   if (event.target.id === 'auth-form') {

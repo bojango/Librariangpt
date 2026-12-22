@@ -12,11 +12,18 @@ export function localSessionTime(value) {
 }
 export function sessionStats(session, input) {
   const page = input === '' ? NaN : Number(input);
-  const minimum = Math.max(session.start_page, session.book.current_page ?? 0);
-  const valid = Number.isInteger(page) && page >= minimum && (!session.book.total_pages || page <= session.book.total_pages);
+  const minimum = Math.max(session.start_page, session.book.current_page ?? 0, session.canonicalPage ?? 0);
+  const maximum = session.readingTarget ?? session.book.total_pages;
+  const valid = Number.isSafeInteger(page) && page >= minimum && (!maximum || page <= maximum);
   const pages = valid ? page - session.start_page : null;
   const seconds = durationSeconds(session);
-  return { valid, pages, pace: valid && seconds >= 60 ? (pages * 3600 / seconds).toFixed(1) : null, minimum };
+  return { valid, pages, pace: valid && seconds >= 60 ? (pages * 3600 / seconds).toFixed(1) : null, minimum, maximum };
+}
+
+export function canFinishBook(session, stats, input, kind) {
+  return stats.valid && kind === 'reading' && session.session_kind === 'reading'
+    && Number.isInteger(session.readingTarget) && session.readingTarget > 0
+    && Number(input) === session.readingTarget;
 }
 
 // Coalesce visibility + focus and check identity/route again after async reads.
@@ -73,16 +80,33 @@ export function attachSessionDisplay(root, session) {
     if (!session.ended_at && document.visibilityState !== 'hidden') { tick(); timer = setInterval(tick, 1000); }
   };
   const input = root.querySelector('#nfc-current-page');
+  const kind = root.querySelector('#nfc-session-kind');
   const update = () => {
     const stats = sessionStats(session, input.value);
     root.querySelector('[data-session-pages]').textContent = stats.pages ?? '—';
     root.querySelector('[data-session-pace]').textContent = stats.pace == null ? '—' : `${stats.pace} pages/hour`;
-    input.setCustomValidity(stats.valid ? '' : `Enter a whole page from ${stats.minimum}${session.book.total_pages ? ` to ${session.book.total_pages}` : ' onwards'}.`);
+    input.setCustomValidity(stats.valid ? '' : `Enter a whole page from ${stats.minimum}${stats.maximum ? ` to ${stats.maximum}` : ' onwards'}.`);
+    const finish = canFinishBook(session, stats, input.value, kind.value);
+    const primary = root.querySelector('[data-nfc-primary]');
+    const secondary = root.querySelector('[data-nfc-secondary]');
+    const rating = root.querySelector('#nfc-session-rating');
+    primary.value = finish ? 'finish' : 'save';
+    primary.textContent = finish ? 'Finish book' : 'Save session';
+    secondary.value = finish ? 'save' : 'skip';
+    secondary.textContent = finish ? 'Save session without finishing' : 'Skip page entry';
+    rating.disabled = !finish;
+    rating.closest('[data-nfc-rating]').hidden = !finish;
+    positionActions();
   };
-  if (input) { input.addEventListener('input', update); update(); }
+  if (input) {
+    input.addEventListener('input', update);
+    kind.addEventListener('change', update);
+    update();
+  }
   document.addEventListener('visibilitychange', visibility); visibility();
   return () => {
     clearInterval(timer); document.removeEventListener('visibilitychange', visibility); input?.removeEventListener('input', update);
+    kind?.removeEventListener('change', update);
     disposed = true; nav?.removeEventListener('transitionend', positionActions); window.removeEventListener('resize', positionActions);
     viewport?.removeEventListener('resize', positionActions); viewport?.removeEventListener('scroll', positionActions);
     layout?.classList.remove('session-keyboard-open');

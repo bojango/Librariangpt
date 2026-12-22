@@ -105,19 +105,20 @@ test('direct finish deep link uses numeric prefill, deliberate focus and saves t
   await page.screenshot({ path: `test-results/nfc-finish-${test.info().project.name}.png` });
   await input.fill('280'); await page.getByRole('button', { name: 'Save session', exact: true }).click();
   await expect(page).toHaveURL(/#\/book\/book-1$/);
-  expect(saves).toEqual([{ p_session_id: sessionId, p_page: 280, p_skip: false }]);
+  expect(saves).toHaveLength(1);
+  expect(saves[0]).toMatchObject({ p_session_id: sessionId, p_page: 280, p_skip: false, p_finish_book: false });
 });
 
 test('finish session type defaults to Reading and can mark a skipped QA session as Test', async ({ page }) => {
-  const { kinds, saves } = await mockApp(page);
+  const { saves } = await mockApp(page);
   await page.goto(`/#/reading-session/${sessionId}/finish`);
   const kind = page.getByRole('combobox', { name: 'Session type' });
   await expect(kind).toHaveValue('reading');
   await kind.selectOption('test');
   await page.getByRole('button', { name: 'Skip page entry' }).click();
   await expect(page).toHaveURL(/#\/book\/book-1$/);
-  expect(kinds).toEqual([{ p_session_id: sessionId, p_session_kind: 'test' }]);
-  expect(saves[0].p_skip).toBe(true);
+  expect(saves).toHaveLength(1);
+  expect(saves[0]).toMatchObject({ p_session_id: sessionId, p_kind: 'test', p_skip: true });
 });
 
 test('PWA reload preserves finish route; skip resolves page entry', async ({ page }) => {
@@ -325,4 +326,75 @@ test('no unresolved NFC state opens normal Home', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'NFC Test Book' })).toBeVisible();
   await expect(page.locator('[data-session-timer]')).toHaveCount(0);
   await expect.poll(() => lifecycleQueries.length).toBe(1);
+});
+
+test('finish at 203/203 without a rating and coalesce a double submit', async ({ page }) => {
+  const { saves } = await mockApp(page, { startPage: 180, readingTarget: 203 });
+  await page.goto(`/#/reading-session/${sessionId}/finish`);
+  const input = page.getByRole('spinbutton', { name: 'Current page' });
+  await input.fill('202');
+  await expect(page.getByRole('button', { name: 'Save session', exact: true })).toBeVisible();
+  await input.fill('203');
+  await expect(page.getByLabel('Rating / 5 (optional)')).toBeVisible();
+  await page.getByRole('button', { name: 'Finish book', exact: true }).evaluate(button => {
+    button.form.requestSubmit(button);
+    button.form.requestSubmit(button);
+  });
+  await expect(page).toHaveURL(/#\/book\/book-1$/);
+  await expect(page.locator('.detail-header .status-read')).toBeVisible();
+  expect(saves).toEqual([{
+    p_session_id: sessionId, p_page: 203, p_skip: false, p_kind: 'reading',
+    p_finish_book: true, p_rating: null, p_reading_session_id: sessionId
+  }]);
+});
+
+test('ordinary save at 203/203 leaves the book currently reading', async ({ page }) => {
+  const { saves } = await mockApp(page, { startPage: 180, readingTarget: 203 });
+  await page.goto(`/#/reading-session/${sessionId}/finish`);
+  await page.getByRole('spinbutton', { name: 'Current page' }).fill('203');
+  await page.getByLabel('Rating / 5 (optional)').fill('4.5');
+  await page.getByRole('button', { name: 'Save session without finishing' }).click();
+  await expect(page).toHaveURL(/#\/book\/book-1$/);
+  await expect(page.locator('.detail-header .status-currently-reading')).toBeVisible();
+  expect(saves).toHaveLength(1);
+  expect(saves[0]).toMatchObject({ p_page: 203, p_finish_book: false, p_rating: null });
+});
+
+for (const [scenario, options] of [
+  ['unknown stored target', { readingTarget: null, bookOverrides: { total_pages: 203 } }],
+  ['test session', { readingTarget: 203, sessionKind: 'test' }],
+  ['stale entry', { readingTarget: 203, bookOverrides: { overall_status: 'Paused' } }]
+]) test(scenario + ' preserves normal session actions', async ({ page }) => {
+  const { saves } = await mockApp(page, { ...options, startPage: 180 });
+  await page.goto(`/#/reading-session/${sessionId}/finish`);
+  await page.getByRole('spinbutton', { name: 'Current page' }).fill('203');
+  await expect(page.getByRole('button', { name: 'Finish book', exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Rating / 5 (optional)')).toBeHidden();
+  await page.getByRole('button', { name: 'Save session', exact: true }).click();
+  await expect(page).toHaveURL(/#\/book\/book-1$/);
+  expect(saves[0]).toMatchObject({ p_page: 203, p_finish_book: false });
+});
+
+test('failed finish stays on the timer and can be retried with a rating', async ({ page }) => {
+  const { saves } = await mockApp(page, { startPage: 180, readingTarget: 203, failFinishOnce: true });
+  await page.goto(`/#/reading-session/${sessionId}/finish`);
+  await page.getByRole('spinbutton', { name: 'Current page' }).fill('203');
+  await page.getByLabel('Rating / 5 (optional)').fill('4.5');
+  const finish = page.getByRole('button', { name: 'Finish book', exact: true });
+  await finish.click();
+  await expect(page.locator('[data-nfc-error]')).toHaveText('The timer write failed.');
+  await expect(page).toHaveURL(/\/finish$/);
+  await expect(finish).toBeEnabled();
+  await finish.click();
+  await expect(page).toHaveURL(/#\/book\/book-1$/);
+  expect(saves).toHaveLength(2);
+  expect(saves[1]).toMatchObject({ p_page: 203, p_finish_book: true, p_rating: 4.5 });
+});
+
+test('book page shows the final-review summary alongside handwritten notes', async ({ page }) => {
+  await mockApp(page, { finalReview: 'I enjoyed the understated ending.',
+    bookOverrides: { overall_status: 'Read', review_notes: 'My handwritten notes.' } });
+  await page.goto('/#/book/book-1');
+  await expect(page.getByText('I enjoyed the understated ending.')).toBeVisible();
+  await expect(page.getByText('My handwritten notes.')).toBeVisible();
 });
