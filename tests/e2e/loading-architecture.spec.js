@@ -140,7 +140,7 @@ test.describe('worker-controlled launch', () => {
     }, { user, token, expires });
     const book = { id: 'book-1', title: currentTitle, overall_status: 'Currently Reading', ownership_status: 'Owned', cover_url: '/icons/icon-192.png' };
     let online = true;
-    let generation = '140';
+    let generation = '141';
     const proxy = createServer(async (request, response) => {
       if (request.url.startsWith('/fixture-api/')) {
         const path = new URL(request.url, 'http://fixture.test').pathname;
@@ -155,7 +155,7 @@ test.describe('worker-controlled launch', () => {
         const file = await fetch(baseURL + request.url);
         let body;
         if (request.url.startsWith('/sw.js')) {
-          body = (await file.text()).replace("const GENERATION = '141'", `const GENERATION = '${generation}'`)
+          body = (await file.text()).replace("const GENERATION = '142'", `const GENERATION = '${generation}'`)
             .replace("  if (event.request.method !== 'GET') return;", "  if (event.request.url.includes('/fixture-api/')) return;\n  if (event.request.method !== 'GET') return;");
         } else if (request.url.startsWith('/dist/app.js?')) {
           body = (await file.text()).replaceAll(api, `${origin}/fixture-api`);
@@ -169,14 +169,14 @@ test.describe('worker-controlled launch', () => {
     try {
       await page.goto(origin);
       await expect(page.getByRole('heading', { name: currentTitle })).toBeVisible();
-      await expect.poll(() => page.evaluate(async () => (await caches.keys()).includes('reading-room-shell-v140') && Boolean(navigator.serviceWorker.controller))).toBe(true);
+      await expect.poll(() => page.evaluate(async () => (await caches.keys()).includes('reading-room-shell-v141') && Boolean(navigator.serviceWorker.controller))).toBe(true);
       await page.evaluate(async () => {
         const cache = await caches.open('reading-room-covers-v4');
         await cache.put('https://covers.openlibrary.org/fixture.jpg', new Response('fixture'));
       });
-      generation = '141';
+      generation = '142';
       await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
-      await expect.poll(() => page.evaluate(async () => !(await caches.keys()).includes('reading-room-shell-v140'))).toBe(true);
+      await expect.poll(() => page.evaluate(async () => !(await caches.keys()).includes('reading-room-shell-v141'))).toBe(true);
       expect(await page.evaluate(async () => Boolean(await (await caches.open('reading-room-covers-v4')).match('https://covers.openlibrary.org/fixture.jpg')))).toBe(true);
       online = false;
       await page.goto(`${origin}/?offline-relaunch`);

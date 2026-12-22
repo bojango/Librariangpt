@@ -25,7 +25,22 @@ export async function saveBookmark({ id, name, enabled, pinnedBookId, rotate = f
 export async function loadTimeSession(id) {
   const session = unwrap(await supabase.from('reading_time_sessions').select('*').eq('id', id).single());
   const book = unwrap(await supabase.from('v_library').select('id,title,authors,cover_url,current_page,total_pages').eq('id', session.book_id).single());
-  return { ...session, book };
+  if (!session.reading_session_id || !session.ended_at || session.progress_state !== 'pending') return { ...session, book };
+  const [canonical, entry] = await Promise.all([
+    supabase.from('reading_sessions').select('id,book_id,edition_id,status,current_page,total_pages,completed_at')
+      .eq('id', session.reading_session_id).maybeSingle(),
+    supabase.from('library_entries').select('current_edition_id,overall_status,current_page,total_pages,completed_at')
+      .eq('book_id', session.book_id).maybeSingle()
+  ]);
+  if (canonical.error || entry.error) return { ...session, book };
+  const reading = canonical.data;
+  const library = entry.data;
+  const canFinish = reading?.book_id === session.book_id && reading.status === 'Reading'
+    && library?.overall_status === 'Currently Reading' && !reading.completed_at && !library.completed_at
+    && (reading.edition_id == null || library.current_edition_id == null || reading.edition_id === library.current_edition_id)
+    && (reading.edition_id ?? library.current_edition_id ?? null) === (session.edition_id ?? null);
+  return { ...session, book, readingTarget: canFinish ? reading.total_pages ?? library.total_pages : null,
+    canonicalPage: reading?.current_page };
 }
 export async function loadNfcDestination(includeBook = false) {
   return unwrap(await supabase.rpc('nfc_app_destination', { p_include_book: includeBook }));
@@ -36,9 +51,11 @@ export async function controlTimeSession(id, action, bookId = null) {
 export async function loadPendingStart(id) {
   return unwrap(await supabase.from('nfc_pending_starts').select('id,tapped_at,reason').eq('id', id).single());
 }
-export async function setTimeSessionKind(id, kind = 'reading') {
-  return unwrap(await supabase.rpc('set_nfc_session_kind', { p_session_id: id, p_session_kind: kind }));
-}
-export async function finishTimeSession(id, page, skip = false) {
-  return unwrap(await supabase.rpc('finish_nfc_reading_session', { p_session_id: id, p_page: page, p_skip: skip }));
+export async function finishTimeSession(id, { page = null, skip = false, kind, finishBook = false, rating = null, readingSessionId = null }) {
+  const result = unwrap(await supabase.rpc('finish_nfc_reading_session', {
+    p_session_id: id, p_page: page, p_skip: skip, p_kind: kind,
+    p_finish_book: finishBook, p_rating: rating, p_reading_session_id: readingSessionId
+  }));
+  if (finishBook && result?.book_finished !== true) throw new Error('The book could not be marked finished.');
+  return result;
 }

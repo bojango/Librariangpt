@@ -215,7 +215,7 @@ test('active NFC PostgreSQL extension preserves canonical lifecycle and owner bo
 test('duration and live finish statistics handle valid/invalid pages and short sessions', () => {
   const s = { started_at: '2026-10-03T20:14:00Z', ended_at: '2026-10-03T20:56:18Z', start_page: 12, book: { current_page: 12, total_pages: 200 } };
   assert.equal(durationHms(durationSeconds(s)), '00:42:18');
-  assert.deepEqual(sessionStats(s, '47'), { valid: true, pages: 35, pace: '49.6', minimum: 12 });
+  assert.deepEqual(sessionStats(s, '47'), { valid: true, pages: 35, pace: '49.6', minimum: 12, maximum: 200 });
   assert.equal(sessionStats(s, '12').pace, '0.0');
   for (const page of ['', '-1', '11', '201', '13.2', 'NaN']) { assert.equal(sessionStats(s, page).valid, false); assert.equal(sessionStats(s, page).pace, null); }
   assert.equal(sessionStats({ ...s, book: { current_page: 12 } }, '500').valid, true);

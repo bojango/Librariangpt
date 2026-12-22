@@ -41,7 +41,7 @@ export function openStart(book) {
 }
 
 export function openFinish(book) {
-  const root = showModal(`<h2>Finish ${esc(book.title)}</h2><p>The completion time is recorded automatically.</p><form id="finish-form" class="form-stack"><div class="field"><label for="rating">Rating / 5</label><input class="input" id="rating" name="rating" type="number" min="0" max="5" step="0.01" value="${book.user_rating_5 ?? ''}"></div><div class="field"><label for="review">Review notes</label><textarea class="input" id="review" name="review" rows="4">${esc(book.review_notes || book.user_review || '')}</textarea></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Mark finished</button></div></form>`);
+  const root = showModal(`<h2>Finish ${esc(book.title)}</h2><p>The completion time is recorded automatically.</p><form id="finish-form" class="form-stack"><div class="field"><label for="rating">Rating / 5</label><input class="input" id="rating" name="rating" type="number" min="0" max="5" step="0.01" value="${book.user_rating_5 ?? ''}"></div><div class="field"><label for="review">Review notes</label><textarea class="input" id="review" name="review" rows="4"></textarea></div><div class="modal-actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Mark finished</button></div></form>`);
   root.querySelector('#finish-form').addEventListener('submit', event => submitAction(event, 'finish_reading', { p_book_id: book.id, p_rating: event.currentTarget.rating.value ? Number(event.currentTarget.rating.value) : null, p_review: event.currentTarget.review.value.trim() || null, p_source: 'frontend' }, 'Book finished.'));
 }
 
