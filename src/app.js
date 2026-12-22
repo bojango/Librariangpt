@@ -1650,6 +1650,7 @@ app.addEventListener('click', async event => {
   else if (target.closest('[data-quote-add]')) handleQuoteAction('add', book);
   else if (target.closest('[data-quote-edit]')) handleQuoteAction('edit', book, store.value.detail.quotes.find(quote => quote.id === target.closest('[data-quote-edit]').dataset.quoteEdit));
   else if (target.closest('[data-quote-delete]')) handleQuoteAction('delete', book, store.value.detail.quotes.find(quote => quote.id === target.closest('[data-quote-delete]').dataset.quoteDelete));
+  else if (target.closest('[data-quote-toggle]')) toggleQuotes(target.closest('[data-quote-toggle]'));
   else if (target.closest('[data-synopsis]')) toggleSynopsis(target.closest('[data-synopsis]'));
 });
 
@@ -1788,6 +1789,15 @@ app.addEventListener('submit', async event => {
     catch (error) { toast(error.message || 'Could not claim library', true); }
   }
 });
+
+function toggleQuotes(button) {
+  const expanded = button.getAttribute('aria-expanded') !== 'true';
+  button.closest('[data-detail-slot="quotes"]').querySelectorAll('[data-extra-quote]').forEach(quote => {
+    quote.hidden = !expanded;
+  });
+  button.setAttribute('aria-expanded', String(expanded));
+  button.textContent = expanded ? 'Read less −' : 'Read more +';
+}
 
 function toggleSynopsis(button) {
   const text = button.closest('p').querySelector('.synopsis-text');
