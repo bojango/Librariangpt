@@ -21,8 +21,8 @@ export const booksInOrder = [
 const migration = name => readFile(`supabase/migrations/${name}.sql`, 'utf8');
 const between = (sql, first, last) => sql.slice(sql.indexOf(first), sql.indexOf(last));
 
-export async function proactiveDb({ updated = true } = {}) {
-  const db = await plannerDb();
+export async function proactiveDb({ updated = true, worker = false, connection } = {}) {
+  const db = await plannerDb({ db: connection });
   try {
     const editions = await migration('20260907103646_add_book_metadata_enrichment');
     const ratings = await migration('20260907113807_add_reviews_public_ratings_and_precision_v3');
@@ -43,6 +43,7 @@ export async function proactiveDb({ updated = true } = {}) {
     await db.exec(between(barcode, 'alter table public.books', '-- A provider or storage hostname'));
     await db.exec(between(barcode, 'create function private.scan_isbn13(', 'create function private.scan_label('));
     if (updated) await db.exec(await migration('20261201092150_proactive_librarian_reliability'));
+    if (worker) await db.exec(await migration('20261229101101_proactive_librarian_worker'));
     return db;
   } catch (error) {
     await db.close();

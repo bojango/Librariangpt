@@ -74,7 +74,7 @@ async function evidence(page, info, file) {
 
 test('reader feedback becomes a recommendation, a full book page and separate journey decisions', async ({ page }, info) => {
   test.setTimeout(60000);
-  const db = await proactiveDb();
+  const db = await proactiveDb({ worker: true });
   try {
     const { path, refs, shadow, jungle } = await publishExpeditionScenario(db);
     const fixture = await installAppFixture(page, db, path.id);

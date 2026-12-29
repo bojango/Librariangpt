@@ -7,8 +7,7 @@ export const bookId = n => `20000000-0000-0000-0000-${String(n).padStart(12, '0'
 export const sessionId = '30000000-0000-0000-0000-000000000001';
 export const migrationPath = 'supabase/migrations/20260929115125_contextual_next_read_planner.sql';
 
-export async function plannerDb({ phaseOne = true } = {}) {
-  const db = new PGlite();
+export async function plannerDb({ phaseOne = true, db = new PGlite() } = {}) {
   await db.exec(`
     create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; create schema extensions;
