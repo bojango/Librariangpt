@@ -8,11 +8,12 @@ const JSON_HEADERS = Object.freeze({
 const OPTIONS_HEADERS = Object.freeze({
   ...JSON_HEADERS,
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, content-type',
   'Access-Control-Max-Age': '600',
 });
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 const encoder = new TextEncoder();
 const BRIDGE_VERSION = 2;
 const CONTEXT_TIMEOUT_MS = 750;
@@ -20,6 +21,7 @@ const PROGRESS_ONLY = Object.freeze({ contract_version: 1, question_mode: 'progr
 const SAFE_NOTE_ERRORS = new Set([
   'note_required', 'note_too_long', 'invalid_book', 'invalid_page', 'invalid_progress',
   'invalid_chapter', 'book_not_currently_reading', 'active_session_unavailable', 'stale_progress',
+  'no_current_book', 'stale_chapter',
 ]);
 
 function json(body, status = 200) {
@@ -70,21 +72,7 @@ function optionalNumber(value) {
   return Number.isFinite(parsed) ? { value: parsed } : { error: true };
 }
 
-async function requestInput(request) {
-  const url = new URL(request.url);
-  if (request.method === 'GET') {
-    return {
-      action: url.searchParams.get('action'),
-      token: url.searchParams.get('token'),
-      book_id: url.searchParams.get('book_id'),
-      note_text: url.searchParams.get('note'),
-      page: url.searchParams.get('page'),
-      progress_percent: url.searchParams.get('progress_percent'),
-      chapter_number: url.searchParams.get('chapter_number'),
-      chapter_title: url.searchParams.get('chapter_title'),
-    };
-  }
-
+async function jsonInput(request) {
   const length = Number(request.headers.get('content-length') || 0);
   if (Number.isFinite(length) && length > 8192) throw new Error('invalid_request');
   const raw = await request.text();
@@ -96,6 +84,17 @@ async function requestInput(request) {
   } catch {
     throw new Error('invalid_request');
   }
+}
+
+function snapshotWithoutNotes(snapshot) {
+  const result = { ...snapshot };
+  if (snapshot.latest_card_note) {
+    result.latest_card_note = { ...snapshot.latest_card_note, note_text: null };
+  }
+  if (Array.isArray(snapshot.recent_progress)) {
+    result.recent_progress = snapshot.recent_progress.map(progress => ({ ...progress, notes: null }));
+  }
+  return result;
 }
 
 function notePayload(input) {
@@ -169,7 +168,7 @@ async function checkinContext(state, dependencies) {
 export async function handleBridgeRequest(request, dependencies) {
   const clock = dependencies.now || (() => performance.now());
   const startedAt = clock();
-  const logEvent = async ({ action, outcome, httpStatus, errorCode = null, bookId = null }) => {
+  const logEvent = async ({ action, outcome, httpStatus, errorCode = null }) => {
     try {
       await dependencies.logEvent?.({
         component: 'reading-checkin-bridge',
@@ -178,7 +177,6 @@ export async function handleBridgeRequest(request, dependencies) {
         error_code: errorCode,
         http_status: httpStatus,
         duration_ms: Math.max(0, Math.round(clock() - startedAt)),
-        book_id: bookId && UUID_PATTERN.test(bookId) ? bookId : null,
         metadata: { bridge_version: BRIDGE_VERSION },
       });
     } catch {
@@ -186,6 +184,12 @@ export async function handleBridgeRequest(request, dependencies) {
     }
   };
 
+  const query = new URL(request.url).searchParams;
+  for (const key of query.keys()) {
+    if (request.method !== 'GET' || key !== 'action') {
+      return json({ ok: false, error: 'invalid_request' }, 400);
+    }
+  }
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: OPTIONS_HEADERS });
   }
@@ -195,29 +199,44 @@ export async function handleBridgeRequest(request, dependencies) {
 
   let input;
   try {
-    input = await requestInput(request);
+    input = request.method === 'GET' ? { action: query.get('action') } : await jsonInput(request);
   } catch {
-    await logEvent({ action: 'request', outcome: 'invalid_request', httpStatus: 400, errorCode: 'invalid_request' });
+    return json({ ok: false, error: 'invalid_request' }, 400);
+  }
+  if (Object.hasOwn(input, 'token')) {
     return json({ ok: false, error: 'invalid_request' }, 400);
   }
 
   const action = typeof input.action === 'string' ? input.action : '';
   if (action !== 'snapshot' && action !== 'note' && action !== 'health') {
-    await logEvent({ action: 'request', outcome: 'unsupported_action', httpStatus: 400, errorCode: 'unsupported_action' });
     return json({ ok: false, error: 'unsupported_action' }, 400);
+  }
+  if (action === 'note' && request.method !== 'POST') {
+    return json({ ok: false, error: 'method_not_allowed' }, 405);
   }
 
   const expectedToken = action === 'note' ? dependencies.writeToken : dependencies.readToken;
-  if (!constantTimeEqual(input.token, expectedToken)) {
-    await logEvent({ action, outcome: 'invalid_credentials', httpStatus: 401, errorCode: 'invalid_credentials' });
+  const suppliedToken = /^Bearer ([^\s,]+)$/i.exec(request.headers.get('authorization') || '')?.[1];
+  if (!constantTimeEqual(suppliedToken, expectedToken)) {
     return json({ ok: false, error: 'invalid_credentials' }, 401);
+  }
+
+  let note;
+  if (action === 'note') {
+    const contentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+      return json({ ok: false, error: 'invalid_request' }, 400);
+    }
+    note = notePayload(input);
+    if (note.error) return json({ ok: false, error: note.error }, 400);
   }
 
   try {
     if (action === 'snapshot') {
       const snapshot = await dependencies.readSnapshot();
       if (!snapshot) throw new Error('snapshot_unavailable');
-      const result = snapshot.state ? { ...snapshot, checkin_context: await checkinContext(snapshot.state, dependencies) } : snapshot;
+      const result = snapshotWithoutNotes(snapshot);
+      if (snapshot.state) result.checkin_context = await checkinContext(snapshot.state, dependencies);
       await logEvent({ action, outcome: 'success', httpStatus: 200 });
       return json({ ok: true, snapshot: result, bridge_version: BRIDGE_VERSION });
     }
@@ -228,23 +247,26 @@ export async function handleBridgeRequest(request, dependencies) {
       return json({ ok: true, bridge_version: BRIDGE_VERSION, snapshot_available: snapshot != null });
     }
 
-    const parsed = notePayload(input);
-    if (parsed.error) {
-      await logEvent({ action, outcome: 'rejected', httpStatus: 400, errorCode: parsed.error, bookId: input.book_id });
-      return json({ ok: false, error: parsed.error }, 400);
-    }
-    const result = await dependencies.saveNote(parsed.value);
-    if (!result || typeof result !== 'object') throw new Error('save_unavailable');
-    if (result.ok === false) {
+    const result = await dependencies.saveNote(note.value);
+    if (result?.ok === false) {
       const errorCode = SAFE_NOTE_ERRORS.has(result.error) ? result.error : 'rejected';
-      await logEvent({ action, outcome: 'rejected', httpStatus: 400, errorCode, bookId: input.book_id });
-      return json(result, 400);
+      await logEvent({ action, outcome: 'rejected', httpStatus: 400, errorCode });
+      return json({ ok: false, error: errorCode }, 400);
     }
+    if (result?.ok !== true) throw new Error('save_unavailable');
     const outcome = result.throttled === true ? 'throttled' : result.duplicate === true ? 'duplicate' : 'saved';
-    await logEvent({ action, outcome, httpStatus: 200, bookId: input.book_id });
-    return json(result);
+    await logEvent({ action, outcome, httpStatus: 200 });
+    return json({
+      ok: true,
+      saved: result.saved === true,
+      duplicate: result.duplicate === true,
+      ...(outcome === 'throttled' && { throttled: true }),
+      id: typeof result.id === 'string' && UUID_PATTERN.test(result.id) ? result.id : null,
+      generated_at: typeof result.generated_at === 'string' && TIMESTAMP_PATTERN.test(result.generated_at)
+        ? result.generated_at : null,
+    });
   } catch {
-    await logEvent({ action, outcome: 'temporarily_unavailable', httpStatus: 503, errorCode: 'temporarily_unavailable', bookId: input.book_id });
+    await logEvent({ action, outcome: 'temporarily_unavailable', httpStatus: 503, errorCode: 'temporarily_unavailable' });
     return json({ ok: false, error: 'temporarily_unavailable' }, 503);
   }
 }

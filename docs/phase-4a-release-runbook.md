@@ -2,6 +2,8 @@
 
 **Release review only.** [Draft PR #33](https://github.com/bojango/Librariangpt/pull/33) stages generation 133. The production baseline is generation 132, Git commit `13cf9eb`, and Supabase project `fbbpovieqfsjunmqtxvf`. A separately approved operator runs the hosted steps. Phase 4B delivery changes, research activation and the Proactive Librarian remain outside this cutover.
 
+For current bridge deployment and recovery, follow the header-only cutover in the [Reading Check-in bridge runbook](reading-checkin-bridge.md#production-cutover). The deployment and rollback steps below record the original Phase 4A release.
+
 ## Components and baseline
 
 | Component | Reviewed production baseline | Generation 133 candidate |
